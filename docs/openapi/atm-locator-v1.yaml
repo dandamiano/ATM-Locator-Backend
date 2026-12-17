@@ -625,6 +625,34 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /bank/reports/dashboard:
+    get:
+      tags: [Bank]
+      summary: History and queue figures for the dashboard
+      description: >-
+        Status history is recorded from `recordedSince` on, so earlier days have no availability.
+        Days and hours are local time (`REPORT_TIME_ZONE`, by default Africa/Blantyre).
+      operationId: bankReportDashboard
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          description: Length of the period, which ends today
+          schema:
+            type: integer
+            enum: [7, 30, 90]
+            default: 7
+      responses:
+        '200':
+          description: Figures for the period
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankDashboard'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /bank/reports/fleet-health:
     get:
       tags: [Bank]
@@ -1971,9 +1999,113 @@ components:
           type: string
           enum: [active, suspended]
 
+    BankDashboard:
+      type: object
+      properties:
+        days:
+          type: integer
+        recordedSince:
+          type: string
+          format: date-time
+          nullable: true
+        availability:
+          type: number
+          nullable: true
+          description: Percentage of ATM time in the period with status `operational`
+        dailyAvailability:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+              percent:
+                type: number
+                nullable: true
+        outages:
+          type: array
+          description: ATMs that are out of action now
+          items:
+            type: object
+            properties:
+              atmId:
+                type: string
+                format: uuid
+              since:
+                type: string
+                format: date-time
+                nullable: true
+                description: Null if the ATM went down before recording began
+        repairs:
+          type: object
+          description: Outages that ended in the period with a working ATM
+          properties:
+            count:
+              type: integer
+            averageSeconds:
+              type: integer
+              nullable: true
+        mostDowntime:
+          type: array
+          items:
+            type: object
+            properties:
+              atmId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              downSeconds:
+                type: integer
+        busyHours:
+          type: array
+          description: Only hours with queue reports
+          items:
+            type: object
+            properties:
+              hour:
+                type: integer
+                minimum: 0
+                maximum: 23
+              averageQueue:
+                type: number
+              reportCount:
+                type: integer
+        busiestAtms:
+          type: array
+          description: At most 5, each with at least 3 queue reports
+          items:
+            type: object
+            properties:
+              atmId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              averageQueue:
+                type: number
+              reportCount:
+                type: integer
+
     PlatformDashboard:
       type: object
       properties:
+        banks:
+          type: array
+          description: Active banks that have ATMs
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              atmCount:
+                type: integer
+              operationalCount:
+                type: integer
         bankCount:
           type: integer
         atmCount:

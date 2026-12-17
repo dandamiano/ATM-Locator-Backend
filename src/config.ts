@@ -50,6 +50,8 @@ export const config = {
   reporterSessionHours: intEnv('REPORTER_SESSION_HOURS', 8),
   publicRateLimitMax: intEnv('PUBLIC_RATE_LIMIT_MAX', 120),
   publicRateLimitWindowSec: intEnv('PUBLIC_RATE_LIMIT_WINDOW_SEC', 60),
+  /** Days and hours in reports are in this time zone. */
+  reportTimeZone: process.env.REPORT_TIME_ZONE?.trim() || 'Africa/Blantyre',
   objectStoreDir: process.env.OBJECT_STORE_DIR?.trim() || './storage',
   publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || 'http://127.0.0.1:3847',
   redisUrl: process.env.REDIS_URL?.trim() || null,

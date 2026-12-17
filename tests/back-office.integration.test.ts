@@ -312,6 +312,73 @@ describe('queue report for a period', () => {
   });
 });
 
+describe('dashboard history', () => {
+  const dashboard = async (token = adminToken, days = 7) =>
+    (await call('GET', `/bank/reports/dashboard?days=${days}`, token)).body;
+  const rowsOf = async (id: string) =>
+    (
+      await pool.query(
+        `SELECT status, started_at, ended_at FROM atm_status_history WHERE atm_id = $1 ORDER BY id`,
+        [id],
+      )
+    ).rows;
+  const setStatus = (status: string) =>
+    call('PATCH', `/bank/atms/${atmId}`, adminToken, { status });
+
+  it('records status changes, but not other edits', async () => {
+    await setStatus('operational');
+    const before = (await rowsOf(atmId)).length;
+    await call('PATCH', `/bank/atms/${atmId}`, adminToken, { activeLanes: 3 });
+    await setStatus('out_of_cash');
+    const rows = await rowsOf(atmId);
+    expect(rows.length).toBe(before + 1);
+    expect(rows.at(-2).ended_at).toEqual(rows.at(-1).started_at);
+    expect(rows.at(-1)).toMatchObject({ status: 'out_of_cash', ended_at: null });
+  });
+
+  it('counts an outage with several statuses as one, and measures the repair', async () => {
+    await pool.query(`DELETE FROM atm_status_history WHERE atm_id = $1`, [atmId]);
+    await pool.query(
+      `INSERT INTO atm_status_history (atm_id, bank_id, status, started_at, recorded_at, ended_at)
+       SELECT $1, $2, s, now() - f * interval '1 hour', now() - f * interval '1 hour',
+              now() - t * interval '1 hour'
+       FROM (VALUES ('operational', 48, 36), ('out_of_cash', 36, 30), ('maintenance', 30, 24),
+                    ('operational', 24, 6), ('out_of_service', 6, NULL)) v (s, f, t)`,
+      [atmId, bankId],
+    );
+    const body = await dashboard();
+    expect(body.availability).toBeCloseTo(62.5, 0); // 30 of 48 hours
+    expect(body.repairs).toEqual({ count: 1, averageSeconds: 12 * 3600 });
+    const outage = body.outages.find((o: any) => o.atmId === atmId);
+    expect(Date.now() - Date.parse(outage.since)).toBeCloseTo(6 * 3600_000, -5);
+    expect(body.mostDowntime[0]).toMatchObject({ atmId });
+    expect(Math.abs(body.mostDowntime[0].downSeconds - 18 * 3600)).toBeLessThan(60);
+    expect(body.dailyAvailability).toHaveLength(7);
+    expect(body.dailyAvailability[0].percent).toBeNull();
+  });
+
+  it('does not claim to know when an outage began before recording', async () => {
+    await pool.query(
+      `UPDATE atm_status_history SET started_at = NULL WHERE atm_id = $1 AND ended_at IS NULL`,
+      [atmId],
+    );
+    expect((await dashboard()).outages).toContainEqual({ atmId, since: null });
+  });
+
+  it('shows a bank only its own ATMs and checks the period', async () => {
+    const other = (await login('admin@nbm.mw')).body.accessToken;
+    expect(JSON.stringify(await dashboard(other))).not.toContain(atmId);
+    expect((await call('GET', '/bank/reports/dashboard?days=8', adminToken)).status).toBe(400);
+    expect((await call('GET', '/bank/reports/dashboard', platformToken)).status).toBe(403);
+    await setStatus('operational');
+  });
+
+  it('compares the banks for the platform', async () => {
+    const { banks } = (await call('GET', '/platform/dashboard', platformToken)).body;
+    expect(banks).toContainEqual(expect.objectContaining({ id: bankId }));
+  });
+});
+
 describe('CORS', () => {
   it.each(['PUT', 'PATCH', 'DELETE'])('lets a browser on another origin use %s', async (method) => {
     const res = await app.inject({

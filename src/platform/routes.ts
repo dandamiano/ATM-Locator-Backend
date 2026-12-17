@@ -170,7 +170,27 @@ export async function platformRoutes(app: FastifyInstance) {
        WHERE created_at > now() - interval '1 hour'`,
     );
 
+    const perBank = await pool.query<{
+      id: string;
+      name: string;
+      atm_count: number;
+      operational_count: number;
+    }>(
+      `SELECT b.id, b.name, COUNT(a.id)::int AS atm_count,
+              COUNT(a.id) FILTER (WHERE a.status = 'operational')::int AS operational_count
+       FROM banks b
+       JOIN atms a ON a.bank_id = b.id AND a.retired_at IS NULL
+       WHERE b.status = 'active'
+       GROUP BY b.id ORDER BY b.name`,
+    );
+
     return {
+      banks: perBank.rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        atmCount: r.atm_count,
+        operationalCount: r.operational_count,
+      })),
       bankCount: Number(banks.rows[0]?.c ?? 0),
       atmCount: Number(atms.rows[0]?.c ?? 0),
       byStatus,

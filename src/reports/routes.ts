@@ -9,6 +9,7 @@ import {
 import { freshnessFromObservationAt } from '../wait/engine.js';
 import { config } from '../config.js';
 import { AppError } from '../http/errors.js';
+import { bankDashboard } from './dashboard.js';
 
 /**
  * Which sites sent queue reports in a period. Being overdue or stale only means something for the
@@ -57,6 +58,12 @@ export async function reportRoutes(app: FastifyInstance) {
     requireBankTenant,
     requireRoles('bank_admin', 'bank_operator'),
   ];
+
+  app.get('/bank/reports/dashboard', { preHandler: bankAuth }, async (req) => {
+    const q = z.object({ days: z.enum(['7', '30', '90']).default('7') }).safeParse(req.query);
+    if (!q.success) throw new AppError('validation_error', 'days must be 7, 30 or 90');
+    return bankDashboard(req.authUser!.bankId!, Number(q.data.days));
+  });
 
   app.get('/bank/reports/fleet-health', { preHandler: bankAuth }, async (req) => {
     const bankId = req.authUser!.bankId!;
