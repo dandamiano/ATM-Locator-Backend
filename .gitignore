@@ -6,3 +6,4 @@ storage/logos/*
 coverage/
 *.log
 .DS_Store
+.idea/dataSources*

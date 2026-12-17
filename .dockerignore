@@ -1,0 +1,10 @@
+.git
+.idea
+.env
+.env.*
+node_modules
+dist
+storage
+coverage
+docs
+*.log
