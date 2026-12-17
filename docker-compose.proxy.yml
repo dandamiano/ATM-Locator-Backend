@@ -1,0 +1,12 @@
+# Overlay: joins the API to the network of a reverse proxy that already runs in Docker.
+# The proxy then forwards to http://atm-api:3847. Set PROXY_NETWORK in .env.
+services:
+  atm-api:
+    networks:
+      - default
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env}

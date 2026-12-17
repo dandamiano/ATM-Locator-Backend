@@ -1,10 +1,12 @@
 # Server deployment. Reads .env next to this file; template: .env.production.example
 # With built-in HTTPS:         docker compose -f docker-compose.prod.yml --profile https up -d --build
-# Behind an existing proxy:    docker compose -f docker-compose.prod.yml up -d --build
+# By IP, no HTTPS (testing):   docker compose -f docker-compose.prod.yml up -d --build   (set API_BIND and PUBLIC_BASE_URL)
+# Behind a proxy in Docker:    docker compose -f docker-compose.prod.yml -f docker-compose.proxy.yml up -d --build
+# Service names are unique on purpose: names like "api" or "db" would clash on a shared proxy network.
 name: atm-locator-prod
 
 services:
-  db:
+  atm-db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -19,23 +21,23 @@ services:
       timeout: 5s
       retries: 20
 
-  api:
+  atm-api:
     build: .
     init: true
     restart: unless-stopped
     depends_on:
-      db:
+      atm-db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://atm_locator:${POSTGRES_PASSWORD}@db:5432/atm_locator
+      DATABASE_URL: postgres://atm_locator:${POSTGRES_PASSWORD}@atm-db:5432/atm_locator
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       HOST: 0.0.0.0
       PORT: "3847"
-      PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in .env}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:?set DOMAIN or PUBLIC_BASE_URL in .env}}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
-    # Loopback only: the internet reaches the API through the HTTPS proxy.
+    # Loopback by default, for use behind an HTTPS proxy. API_BIND=0.0.0.0 exposes plain HTTP: testing only.
     ports:
-      - "127.0.0.1:3847:3847"
+      - "${API_BIND:-127.0.0.1}:3847:3847"
     volumes:
       - storage:/app/storage
     healthcheck:
@@ -50,9 +52,9 @@ services:
     profiles: ["https"]
     restart: unless-stopped
     depends_on:
-      - api
+      - atm-api
     environment:
-      DOMAIN: ${DOMAIN}
+      DOMAIN: ${DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"
