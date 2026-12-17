@@ -96,6 +96,19 @@ describe('audit trail', () => {
     );
   });
 
+  it('can be filtered by action and person', async () => {
+    const find = async (filters: string) =>
+      (await call('GET', `/platform/audit?bankId=${bankId}&pageSize=100&${filters}`, platformToken))
+        .body.items as Array<Record<string, any>>;
+
+    const added = await find('action=atm.created');
+    expect(added.map((e) => e.action)).toEqual(['atm.created']);
+    expect((await find('actor=test%20ADM')).every((e) => e.actorName === 'Test Admin')).toBe(true);
+    expect((await find(`actor=${encodeURIComponent(adminEmail)}`)).length).toBeGreaterThan(0);
+    expect(await find('actor=%25')).toEqual([]);
+    expect(await find('actor=nobody-at-all')).toEqual([]);
+  });
+
   it('records user changes without secrets', async () => {
     const user = await call('POST', '/bank/users', adminToken, {
       email: `ops-${tag}@example.com`,
@@ -230,7 +243,7 @@ describe('password set by an administrator', () => {
       password: FIRST_PASSWORD,
     });
     const first = await login(email, FIRST_PASSWORD);
-    expect(first.body.user.mustChangePassword).toBe(true);
+    expect(first.body.user).toMatchObject({ email, mustChangePassword: true });
     const token = first.body.accessToken;
 
     const blocked = await atms(token);

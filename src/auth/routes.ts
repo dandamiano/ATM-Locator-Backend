@@ -38,12 +38,15 @@ export async function authRoutes(app: FastifyInstance) {
       role: Role;
       bank_id: string | null;
       display_name: string;
+      email: string | null;
+      employee_id: string | null;
       password_hash: string;
       status: string;
       bank_status: string | null;
       must_change_password: boolean;
     }>(
-      `SELECT u.id, u.role, u.bank_id, u.display_name, u.password_hash, u.status,
+      `SELECT u.id, u.role, u.bank_id, u.display_name, u.email, u.employee_id,
+              u.password_hash, u.status,
               u.must_change_password,
               b.status AS bank_status
        FROM users u
@@ -99,6 +102,8 @@ export async function authRoutes(app: FastifyInstance) {
         role: user.role,
         bankId: user.bank_id,
         displayName: user.display_name,
+        email: user.email,
+        employeeId: user.employee_id,
         mustChangePassword: user.must_change_password,
       },
     };

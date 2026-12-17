@@ -184,6 +184,8 @@ export async function platformRoutes(app: FastifyInstance) {
     const q = z
       .object({
         bankId: z.string().uuid().optional(),
+        action: z.string().max(100).optional(),
+        actor: z.string().trim().max(200).optional(),
         from: z.string().datetime().optional(),
         to: z.string().datetime().optional(),
         page: z.coerce.number().int().min(1).default(1),
@@ -196,6 +198,20 @@ export async function platformRoutes(app: FastifyInstance) {
     if (q.bankId) {
       params.push(q.bankId);
       where.push(`bank_id = $${params.length}`);
+    }
+    if (q.action) {
+      params.push(q.action);
+      where.push(`action = $${params.length}`);
+    }
+    if (q.actor) {
+      // Typed by a person, so % and _ are ordinary characters.
+      params.push(`%${q.actor.replace(/[\\%_]/g, '\\$&')}%`);
+      where.push(
+        `actor_user_id IN (
+           SELECT id FROM users
+           WHERE display_name ILIKE $${params.length} OR email::text ILIKE $${params.length}
+         )`,
+      );
     }
     if (q.from) {
       params.push(q.from);

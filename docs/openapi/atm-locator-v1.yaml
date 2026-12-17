@@ -975,6 +975,18 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: action
+          in: query
+          description: Exact action, e.g. `atm.updated`
+          schema:
+            type: string
+            maxLength: 100
+        - name: actor
+          in: query
+          description: Part of the name or email of the person who did it
+          schema:
+            type: string
+            maxLength: 200
         - name: from
           in: query
           schema:
@@ -1358,6 +1370,12 @@ components:
               nullable: true
             displayName:
               type: string
+            email:
+              type: string
+              nullable: true
+            employeeId:
+              type: string
+              nullable: true
             mustChangePassword:
               type: boolean
               description: The password was set by an administrator and has to be replaced first
