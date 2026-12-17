@@ -4,6 +4,8 @@
  * @description Bank ATM create/update/retire and QR payload helpers.
  */
 
+import { diffFields } from '../audit/diff.js';
+import { writeAudit } from '../audit/log.js';
 import type { Role } from '../auth/jwt.js';
 import { AppError } from '../http/errors.js';
 import { pool, withTransaction } from '../db/pool.js';
@@ -36,24 +38,28 @@ export async function listBankAtms(input: {
   const total = Number(count.rows[0]?.c ?? 0);
   params.push(input.pageSize, (input.page - 1) * input.pageSize);
   const { rows } = await pool.query<BankAtmRow>(
-    `${BANK_ATM_SELECT} WHERE ${where} ORDER BY a.name
+    `${BANK_ATM_SELECT} WHERE ${where} ORDER BY a.name, a.id
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params,
   );
-  const items = [];
-  for (const row of rows) items.push(await toBankAtmDto(pool, row));
-  return { items, page: input.page, pageSize: input.pageSize, total };
+  return {
+    items: rows.map(toBankAtmDto),
+    page: input.page,
+    pageSize: input.pageSize,
+    total,
+  };
 }
 
 export async function getOwnedAtm(bankId: string, atmId: string) {
   const row = await getBankAtm(pool, atmId, bankId);
   if (!row) throw new AppError('not_found', 'ATM not found');
-  return toBankAtmDto(pool, row);
+  return toBankAtmDto(row);
 }
 
 /** Creates ATM + optional services/brands in one transaction. */
 export async function createAtm(
   bankId: string,
+  actorUserId: string,
   body: {
     siteCode: string;
     name: string;
@@ -71,13 +77,22 @@ export async function createAtm(
 ) {
   return withTransaction(async (tx) => {
     const id = await insertAtm(tx, { bankId, ...body });
-    const row = await getBankAtm(tx, id);
-    return toBankAtmDto(tx, row!);
+    const created = toBankAtmDto((await getBankAtm(tx, id))!);
+    await writeAudit(tx, {
+      actorUserId,
+      bankId,
+      action: 'atm.created',
+      entityType: 'atm',
+      entityId: id,
+      meta: { siteCode: created.siteCode },
+    });
+    return created;
   });
 }
 
 export async function patchAtm(input: {
   bankId: string;
+  actorUserId: string;
   atmId: string;
   role: Role;
   body: {
@@ -133,23 +148,49 @@ export async function patchAtm(input: {
     if (b.services) await replaceServices(tx, input.atmId, b.services);
     if (b.cardBrands) await replaceBrands(tx, input.atmId, b.cardBrands);
 
-    const row = await getBankAtm(tx, input.atmId);
-    return toBankAtmDto(tx, row!);
+    const updated = toBankAtmDto((await getBankAtm(tx, input.atmId))!);
+    const changes = diffFields(toBankAtmDto(existing), updated, Object.keys(b));
+    if (Object.keys(changes).length > 0) {
+      await writeAudit(tx, {
+        actorUserId: input.actorUserId,
+        bankId: input.bankId,
+        action: 'atm.updated',
+        entityType: 'atm',
+        entityId: input.atmId,
+        meta: { changes },
+      });
+    }
+    return updated;
   });
 }
 
-export async function retireAtm(bankId: string, atmId: string) {
-  const res = await pool.query(
-    `UPDATE atms SET retired_at = now(), updated_at = now()
-     WHERE id = $1 AND bank_id = $2 AND retired_at IS NULL`,
-    [atmId, bankId],
-  );
-  if ((res.rowCount ?? 0) === 0) throw new AppError('not_found', 'ATM not found');
+export async function retireAtm(bankId: string, actorUserId: string, atmId: string) {
+  await withTransaction(async (tx) => {
+    const res = await tx.query(
+      `UPDATE atms SET retired_at = now(), updated_at = now()
+       WHERE id = $1 AND bank_id = $2 AND retired_at IS NULL`,
+      [atmId, bankId],
+    );
+    if ((res.rowCount ?? 0) === 0) throw new AppError('not_found', 'ATM not found');
+    await writeAudit(tx, {
+      actorUserId,
+      bankId,
+      action: 'atm.retired',
+      entityType: 'atm',
+      entityId: atmId,
+    });
+  });
 }
 
 export async function getAtmQrMeta(bankId: string, atmId: string) {
-  const { rows } = await pool.query<{ site_code: string; name: string }>(
-    `SELECT site_code, name FROM atms WHERE id = $1 AND bank_id = $2`,
+  const { rows } = await pool.query<{
+    site_code: string;
+    name: string;
+    bank_name: string;
+  }>(
+    `SELECT a.site_code, a.name, b.name AS bank_name
+     FROM atms a JOIN banks b ON b.id = a.bank_id
+     WHERE a.id = $1 AND a.bank_id = $2`,
     [atmId, bankId],
   );
   if (!rows[0]) throw new AppError('not_found', 'ATM not found');

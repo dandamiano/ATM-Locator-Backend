@@ -33,6 +33,8 @@ export type BankAtmRow = {
   wait_computed_at: Date | null;
   wait_observation_at: Date | null;
   wait_freshness: string | null;
+  services: Record<string, boolean>;
+  card_brands: Record<string, boolean>;
 };
 
 /** Shared SELECT for bank ATM views (includes wait snapshot join). */
@@ -42,7 +44,15 @@ export const BANK_ATM_SELECT = `
          w.q AS wait_q, w.t_seconds AS wait_t, w.w_minutes AS wait_w,
          w.congestion AS wait_congestion, w.source AS wait_source,
          w.computed_at AS wait_computed_at, w.observation_at AS wait_observation_at,
-         w.freshness AS wait_freshness
+         w.freshness AS wait_freshness,
+         COALESCE((
+           SELECT jsonb_object_agg(s.service_code, s.available)
+           FROM atm_services s WHERE s.atm_id = a.id
+         ), '{}') AS services,
+         COALESCE((
+           SELECT jsonb_object_agg(c.brand_code, c.supported)
+           FROM atm_card_brands c WHERE c.atm_id = a.id
+         ), '{}') AS card_brands
   FROM atms a
   LEFT JOIN wait_snapshots w ON w.atm_id = a.id
 `;
@@ -63,28 +73,6 @@ export const PUBLIC_ATM_SELECT_COLS = `
   w.congestion AS wait_congestion, w.source AS wait_source,
   w.computed_at AS wait_computed_at, w.observation_at AS wait_observation_at
 `;
-
-export async function loadServicesMap(
-  db: DbClient,
-  atmId: string,
-): Promise<Record<string, boolean>> {
-  const { rows } = await db.query<{ service_code: string; available: boolean }>(
-    `SELECT service_code, available FROM atm_services WHERE atm_id = $1`,
-    [atmId],
-  );
-  return Object.fromEntries(rows.map((r) => [r.service_code, r.available]));
-}
-
-export async function loadBrandsMap(
-  db: DbClient,
-  atmId: string,
-): Promise<Record<string, boolean>> {
-  const { rows } = await db.query<{ brand_code: string; supported: boolean }>(
-    `SELECT brand_code, supported FROM atm_card_brands WHERE atm_id = $1`,
-    [atmId],
-  );
-  return Object.fromEntries(rows.map((r) => [r.brand_code, r.supported]));
-}
 
 export async function replaceServices(
   db: DbClient,
@@ -124,7 +112,7 @@ function hoursSummary(hoursJson: unknown): string | null {
   return JSON.stringify(hoursJson);
 }
 
-export async function toBankAtmDto(db: DbClient, row: BankAtmRow) {
+export function toBankAtmDto(row: BankAtmRow) {
   let wait: WaitSnapshot | undefined;
   if (row.wait_computed_at != null && row.wait_q != null) {
     wait = waitSummaryFromRow({
@@ -151,8 +139,8 @@ export async function toBankAtmDto(db: DbClient, row: BankAtmRow) {
     hours: hoursSummary(row.hours_json),
     status: row.status,
     activeLanes: row.active_lanes,
-    services: await loadServicesMap(db, row.id),
-    cardBrands: await loadBrandsMap(db, row.id),
+    services: row.services,
+    cardBrands: row.card_brands,
     retiredAt: row.retired_at ? row.retired_at.toISOString() : null,
     wait: wait
       ? {

@@ -7,11 +7,13 @@
 import { randomUUID } from 'node:crypto';
 import { apiKeyParts } from '../auth/crypto.js';
 import { AppError } from '../http/errors.js';
+import { diffFields } from '../audit/diff.js';
 import { writeAudit } from '../audit/log.js';
 import { config } from '../config.js';
 import { pool, withTransaction } from '../db/pool.js';
+import { insertUser } from './users.js';
 
-function logoUrl(key: string | null): string | null {
+export function logoUrl(key: string | null): string | null {
   if (!key) return null;
   if (key.startsWith('http')) return key;
   return `${config.publicBaseUrl}/files/${key.replace(/^\/+/, '')}`;
@@ -24,9 +26,11 @@ export async function getProfile(bankId: string) {
     slug: string;
     status: string;
     logo_object_key: string | null;
-  }>(`SELECT id, name, slug, status, logo_object_key FROM banks WHERE id = $1`, [
-    bankId,
-  ]);
+    brand_color: string | null;
+  }>(
+    `SELECT id, name, slug, status, logo_object_key, brand_color FROM banks WHERE id = $1`,
+    [bankId],
+  );
   const b = rows[0];
   if (!b) throw new AppError('not_found', 'Bank not found');
   return {
@@ -35,21 +39,102 @@ export async function getProfile(bankId: string) {
     slug: b.slug,
     status: b.status,
     logoUrl: logoUrl(b.logo_object_key),
+    brandColor: b.brand_color,
   };
 }
 
-export async function patchProfile(bankId: string, name?: string) {
-  if (name) {
-    await pool.query(`UPDATE banks SET name = $1 WHERE id = $2`, [name, bankId]);
+/** `brandColor: null` goes back to the standard colour. */
+export async function patchProfile(
+  bankId: string,
+  actorUserId: string,
+  patch: { name?: string; brandColor?: string | null },
+) {
+  const before = await getProfile(bankId);
+  const after = {
+    name: patch.name ?? before.name,
+    brandColor:
+      patch.brandColor === undefined
+        ? before.brandColor
+        : (patch.brandColor?.toLowerCase() ?? null),
+  };
+  const changes = diffFields(before, after, ['name', 'brandColor']);
+  if (Object.keys(changes).length > 0) {
+    await withTransaction(async (tx) => {
+      await tx.query(`UPDATE banks SET name = $1, brand_color = $2 WHERE id = $3`, [
+        after.name,
+        after.brandColor,
+        bankId,
+      ]);
+      await writeAudit(tx, {
+        actorUserId,
+        bankId,
+        action: 'bank.updated',
+        entityType: 'bank',
+        entityId: bankId,
+        meta: { changes },
+      });
+    });
   }
   return getProfile(bankId);
 }
 
-export async function setLogoObjectKey(bankId: string, key: string) {
-  await pool.query(`UPDATE banks SET logo_object_key = $1 WHERE id = $2`, [
-    key,
-    bankId,
-  ]);
+export type NewBankAdmin = { email: string; displayName?: string; password: string };
+
+/** Onboards a bank. With `admin`, either both are created or neither. */
+export async function createBank(
+  actorUserId: string,
+  input: { name: string; slug: string; admin?: NewBankAdmin },
+) {
+  const id = randomUUID();
+  return withTransaction(async (tx) => {
+    const { rows } = await tx.query<{ created_at: Date }>(
+      `INSERT INTO banks (id, name, slug, status) VALUES ($1,$2,$3,'active')
+       RETURNING created_at`,
+      [id, input.name, input.slug],
+    );
+    await writeAudit(tx, {
+      actorUserId,
+      bankId: id,
+      action: 'bank.created',
+      entityType: 'bank',
+      entityId: id,
+    });
+    if (input.admin) {
+      await insertUser(tx, id, actorUserId, { ...input.admin, role: 'bank_admin' });
+    }
+    return {
+      id,
+      name: input.name,
+      slug: input.slug,
+      status: 'active',
+      logoUrl: null,
+      brandColor: null,
+      adminCount: input.admin ? 1 : 0,
+      createdAt: rows[0]!.created_at.toISOString(),
+    };
+  });
+}
+
+/** For platform staff: a bank without an administrator cannot add one itself. */
+export async function addBankAdmin(bankId: string, actorUserId: string, admin: NewBankAdmin) {
+  return withTransaction(async (tx) => {
+    const { rows } = await tx.query(`SELECT 1 FROM banks WHERE id = $1`, [bankId]);
+    if (!rows[0]) throw new AppError('not_found', 'Bank not found');
+    return insertUser(tx, bankId, actorUserId, { ...admin, role: 'bank_admin' });
+  });
+}
+
+export async function setLogoObjectKey(bankId: string, actorUserId: string, key: string) {
+  await withTransaction(async (tx) => {
+    await tx.query(`UPDATE banks SET logo_object_key = $1 WHERE id = $2`, [key, bankId]);
+    await writeAudit(tx, {
+      actorUserId,
+      bankId,
+      action: 'bank.logo_updated',
+      entityType: 'bank',
+      entityId: bankId,
+    });
+  });
   return { logoUrl: logoUrl(key) };
 }
 
@@ -95,11 +180,20 @@ export async function createApiKey(
   return { id, keyPrefix: prefix, apiKey: raw };
 }
 
-export async function revokeApiKey(bankId: string, keyId: string) {
-  const res = await pool.query(
-    `UPDATE api_credentials SET revoked_at = now()
-     WHERE id = $1 AND bank_id = $2 AND revoked_at IS NULL`,
-    [keyId, bankId],
-  );
-  if ((res.rowCount ?? 0) === 0) throw new AppError('not_found', 'API key not found');
+export async function revokeApiKey(bankId: string, actorUserId: string, keyId: string) {
+  await withTransaction(async (tx) => {
+    const res = await tx.query(
+      `UPDATE api_credentials SET revoked_at = now()
+       WHERE id = $1 AND bank_id = $2 AND revoked_at IS NULL`,
+      [keyId, bankId],
+    );
+    if ((res.rowCount ?? 0) === 0) throw new AppError('not_found', 'API key not found');
+    await writeAudit(tx, {
+      actorUserId,
+      bankId,
+      action: 'api_key.revoked',
+      entityType: 'api_credential',
+      entityId: keyId,
+    });
+  });
 }

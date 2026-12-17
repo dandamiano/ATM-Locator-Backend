@@ -81,6 +81,7 @@ CREATE TABLE banks (
   slug          TEXT NOT NULL UNIQUE,
   status        TEXT NOT NULL CHECK (status IN ('active','suspended')),
   logo_object_key TEXT,
+  brand_color   TEXT CHECK (brand_color ~ '^#[0-9a-f]{6}$'),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -94,6 +95,7 @@ CREATE TABLE users (
   display_name  TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   pin_hash      TEXT,           -- required for queue_reporter
+  must_change_password BOOLEAN NOT NULL DEFAULT false, -- password was set by somebody else
   status        TEXT NOT NULL CHECK (status IN ('active','disabled')),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (bank_id, employee_id)
@@ -231,6 +233,7 @@ Optional upgrade: PostGIS `geography(Point)` + `ST_DWithin` for nearby.
 
 - Hash with argon2id (preferred) or bcrypt.  
 - `queue_reporter`: employee_id + PIN at check-in; password still exists for optional portal if needed.  
+- A password set by an administrator (new user or reset) must be replaced before `/bank/*` can be used.  
 - Lockout / backoff after N failures (audit `auth.failure`).
 
 ### 4.3 Guards (middleware order)

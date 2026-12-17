@@ -237,6 +237,38 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /auth/password:
+    post:
+      tags: [Auth]
+      summary: Change your own password
+      description: >-
+        The only call besides logout that works while `mustChangePassword` is true. Until then,
+        `/bank/*` answers 403 with `details.reason` set to `password_change_required`.
+      operationId: authChangePassword
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  type: string
+                newPassword:
+                  type: string
+                  minLength: 8
+                  description: Must differ from the current password
+      responses:
+        '204':
+          description: Password changed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /auth/reporter/check-in:
     post:
       tags: [Auth]
@@ -614,6 +646,10 @@ paths:
     get:
       tags: [Bank]
       summary: Queue reporting compliance
+      description: >-
+        Without `from` and `to`: how current each site's latest queue report is. With either:
+        whether each site reported in that period (`ok` or `missing`), with `reportCount` and
+        `averageQueue`.
       operationId: bankReportQueueCompliance
       security:
         - BearerAuth: []
@@ -829,7 +865,9 @@ paths:
     post:
       tags: [Platform]
       summary: Onboard bank
-      description: Requires `platform_admin`.
+      description: >-
+        Requires `platform_admin`. With `admin`, the bank and its first administrator are created
+        together or not at all.
       operationId: platformCreateBank
       security:
         - BearerAuth: []
@@ -848,6 +886,36 @@ paths:
                 $ref: '#/components/schemas/PlatformBank'
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /platform/banks/{bankId}/admins:
+    parameters:
+      - $ref: '#/components/parameters/BankId'
+    post:
+      tags: [Platform]
+      summary: Add a bank administrator
+      description: Requires `platform_admin`. The new user can sign in straight away.
+      operationId: platformAddBankAdmin
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformBankAdminCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /platform/banks/{bankId}:
     parameters:
@@ -1290,6 +1358,9 @@ components:
               nullable: true
             displayName:
               type: string
+            mustChangePassword:
+              type: boolean
+              description: The password was set by an administrator and has to be replaced first
 
     ReporterCheckInRequest:
       type: object
@@ -1360,12 +1431,22 @@ components:
           type: string
           format: uri
           nullable: true
+        brandColor:
+          type: string
+          nullable: true
+          description: The bank's colour in the back office; null means the standard colour
+          example: '#0a7d4b'
 
     BankProfilePatch:
       type: object
       properties:
         name:
           type: string
+        brandColor:
+          type: string
+          nullable: true
+          pattern: '^#[0-9a-fA-F]{6}$'
+          description: null goes back to the standard colour
 
     BankUser:
       type: object
@@ -1594,11 +1675,13 @@ components:
           type: array
           items:
             type: object
-            required: [atmId, name, compliance]
+            required: [atmId, siteCode, name, compliance]
             properties:
               atmId:
                 type: string
                 format: uuid
+              siteCode:
+                type: string
               name:
                 type: string
               compliance:
@@ -1608,6 +1691,13 @@ components:
                 type: string
                 format: date-time
                 nullable: true
+              reportCount:
+                type: integer
+                description: Only for a period
+              averageQueue:
+                type: number
+                nullable: true
+                description: Average people in the queue. Only for a period
 
     ApiKeyMeta:
       type: object
@@ -1814,6 +1904,16 @@ components:
         status:
           type: string
           enum: [active, suspended]
+        logoUrl:
+          type: string
+          format: uri
+          nullable: true
+        brandColor:
+          type: string
+          nullable: true
+        adminCount:
+          type: integer
+          description: Active bank administrators. Listed and on creation; not returned by PATCH
         createdAt:
           type: string
           format: date-time
@@ -1827,6 +1927,22 @@ components:
         slug:
           type: string
           pattern: '^[a-z0-9-]+$'
+        admin:
+          $ref: '#/components/schemas/PlatformBankAdminCreate'
+
+    PlatformBankAdminCreate:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        password:
+          type: string
+          format: password
+          minLength: 8
 
     PlatformBankPatch:
       type: object
@@ -1854,6 +1970,7 @@ components:
           type: integer
         apiErrorRate:
           type: number
+          description: Share (0 to 1) of API requests answered with a 5xx in the last hour
 
     AuditPageResponse:
       type: object
@@ -1883,6 +2000,12 @@ components:
         actorUserId:
           type: string
           format: uuid
+          nullable: true
+        actorName:
+          type: string
+          nullable: true
+        entityName:
+          type: string
           nullable: true
         bankId:
           type: string

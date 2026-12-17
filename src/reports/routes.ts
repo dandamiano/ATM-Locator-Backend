@@ -8,6 +8,48 @@ import {
 } from '../auth/guards.js';
 import { freshnessFromObservationAt } from '../wait/engine.js';
 import { config } from '../config.js';
+import { AppError } from '../http/errors.js';
+
+/**
+ * Which sites sent queue reports in a period. Being overdue or stale only means something for the
+ * current moment, so here a site is "ok" if it reported at all and "missing" if it did not.
+ */
+async function periodCompliance(bankId: string, from?: string, to?: string) {
+  const { rows } = await pool.query<{
+    id: string;
+    site_code: string;
+    name: string;
+    report_count: number;
+    average_queue: number | null;
+    last_at: Date | null;
+  }>(
+    `SELECT a.id, a.site_code, a.name,
+            COUNT(o.id)::int AS report_count,
+            ROUND(AVG(o.count), 1)::float8 AS average_queue,
+            MAX(o.observed_at) AS last_at
+     FROM atms a
+     LEFT JOIN queue_observations o
+       ON o.atm_id = a.id
+      AND ($2::timestamptz IS NULL OR o.observed_at >= $2)
+      AND ($3::timestamptz IS NULL OR o.observed_at <= $3)
+     WHERE a.bank_id = $1 AND a.retired_at IS NULL
+     GROUP BY a.id
+     ORDER BY a.name`,
+    [bankId, from ?? null, to ?? null],
+  );
+
+  return {
+    sites: rows.map((r) => ({
+      atmId: r.id,
+      siteCode: r.site_code,
+      name: r.name,
+      compliance: r.report_count > 0 ? ('ok' as const) : ('missing' as const),
+      lastObservationAt: r.last_at ? r.last_at.toISOString() : null,
+      reportCount: r.report_count,
+      averageQueue: r.average_queue,
+    })),
+  };
+}
 
 export async function reportRoutes(app: FastifyInstance) {
   const bankAuth = [
@@ -56,18 +98,25 @@ export async function reportRoutes(app: FastifyInstance) {
     '/bank/reports/queue-compliance',
     { preHandler: bankAuth },
     async (req) => {
-      z.object({
-        from: z.string().datetime().optional(),
-        to: z.string().datetime().optional(),
-      }).parse(req.query);
+      const q = z
+        .object({
+          from: z.string().datetime().optional(),
+          to: z.string().datetime().optional(),
+        })
+        .safeParse(req.query);
+      if (!q.success) throw new AppError('validation_error', 'Invalid from or to');
 
       const bankId = req.authUser!.bankId!;
+      const { from, to } = q.data;
+      if (from || to) return periodCompliance(bankId, from, to);
+
       const { rows } = await pool.query<{
         id: string;
+        site_code: string;
         name: string;
         observation_at: Date | null;
       }>(
-        `SELECT a.id, a.name, w.observation_at
+        `SELECT a.id, a.site_code, a.name, w.observation_at
          FROM atms a
          LEFT JOIN wait_snapshots w ON w.atm_id = a.id
          WHERE a.bank_id = $1 AND a.retired_at IS NULL
@@ -84,6 +133,7 @@ export async function reportRoutes(app: FastifyInstance) {
           else if (freshness === 'aging') compliance = 'overdue';
           return {
             atmId: r.id,
+            siteCode: r.site_code,
             name: r.name,
             compliance,
             lastObservationAt: r.observation_at

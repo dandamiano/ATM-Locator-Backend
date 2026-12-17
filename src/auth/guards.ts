@@ -62,6 +62,38 @@ export async function requireBankTenant(
   if (bankRoles.includes(req.authUser.role) && !req.authUser.bankId) {
     throw new AppError('forbidden', 'Bank tenancy required');
   }
+  if (!req.authUser.bankId) return;
+
+  // JWTs outlive a suspension, a deactivation or a password reset, so all are checked every time.
+  const { rows } = await pool.query<{
+    user_status: string;
+    bank_status: string;
+    must_change_password: boolean;
+  }>(
+    `SELECT u.status AS user_status, b.status AS bank_status, u.must_change_password
+     FROM users u JOIN banks b ON b.id = u.bank_id
+     WHERE u.id = $1 AND u.bank_id = $2`,
+    [req.authUser.id, req.authUser.bankId],
+  );
+  if (rows[0]?.user_status !== 'active') {
+    throw new AppError('unauthorized', 'This account is no longer active');
+  }
+  assertBankActive(rows[0].bank_status);
+  if (rows[0].must_change_password) {
+    throw new AppError('forbidden', 'Choose your own password before you continue', {
+      reason: 'password_change_required',
+    });
+  }
+}
+
+/** Suspending a bank blocks its staff, its reporters and its API keys. */
+export function assertBankActive(status: string | null): void {
+  if (status === 'suspended') {
+    throw new AppError(
+      'forbidden',
+      "Your bank's access is suspended. Contact the platform team.",
+    );
+  }
 }
 
 export async function requireReporterSession(
@@ -77,16 +109,20 @@ export async function requireReporterSession(
     atm_id: string;
     expires_at: Date;
     gps_warn: boolean;
+    bank_status: string;
   }>(
-    `SELECT id, user_id, atm_id, expires_at, gps_warn
-     FROM reporter_sessions
-     WHERE token_hash = $1`,
+    `SELECT s.id, s.user_id, s.atm_id, s.expires_at, s.gps_warn, b.status AS bank_status
+     FROM reporter_sessions s
+     JOIN atms a ON a.id = s.atm_id
+     JOIN banks b ON b.id = a.bank_id
+     WHERE s.token_hash = $1`,
     [hash],
   );
   const row = rows[0];
   if (!row || row.expires_at.getTime() <= Date.now()) {
     throw new AppError('unauthorized', 'Invalid or expired reporter session');
   }
+  assertBankActive(row.bank_status);
   req.reporterSession = {
     id: row.id,
     userId: row.user_id,
@@ -110,16 +146,19 @@ export async function requireApiKey(
     bank_id: string;
     scopes: string[];
     revoked_at: Date | null;
+    bank_status: string;
   }>(
-    `SELECT id, bank_id, scopes, revoked_at
-     FROM api_credentials
-     WHERE key_hash = $1`,
+    `SELECT k.id, k.bank_id, k.scopes, k.revoked_at, b.status AS bank_status
+     FROM api_credentials k
+     JOIN banks b ON b.id = k.bank_id
+     WHERE k.key_hash = $1`,
     [hash],
   );
   const row = rows[0];
   if (!row || row.revoked_at) {
     throw new AppError('unauthorized', 'Invalid API key');
   }
+  assertBankActive(row.bank_status);
   req.apiKeyBank = {
     credentialId: row.id,
     bankId: row.bank_id,

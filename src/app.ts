@@ -14,6 +14,8 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { join } from 'node:path';
 import { AppError, errorBody } from './http/errors.js';
+import { conflictFromDbError } from './http/db-errors.js';
+import { registerErrorRate } from './http/error-rate.js';
 import { registerRequestId } from './http/request-id.js';
 import { applyRetryAfter, registerPublicRateLimit } from './ratelimit/public.js';
 import { publicRoutes } from './public/routes.js';
@@ -34,7 +36,11 @@ export async function buildApp() {
   const corsOrigin = config.corsOrigin
     ? config.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean)
     : true;
-  await app.register(cors, { origin: corsOrigin });
+  await app.register(cors, {
+    origin: corsOrigin,
+    // The plugin's default leaves out PUT, PATCH and DELETE.
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  });
   await app.register(multipart, { limits: { fileSize: 2 * 1024 * 1024 } });
   await app.register(fastifyStatic, {
     root: join(process.cwd(), config.objectStoreDir),
@@ -43,9 +49,11 @@ export async function buildApp() {
   });
 
   await registerRequestId(app);
+  registerErrorRate(app);
   await registerPublicRateLimit(app);
 
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((rawErr, _req, reply) => {
+    const err = conflictFromDbError(rawErr) ?? rawErr;
     if (err instanceof AppError) {
       applyRetryAfter(reply, err);
       return reply.status(err.statusCode).send(errorBody(err));
@@ -86,6 +94,7 @@ export async function buildApp() {
           auth: [
             'POST /auth/login',
             'POST /auth/logout',
+            'POST /auth/password',
             'POST /auth/reporter/check-in',
           ],
           bank: ['/bank/profile', '/bank/atms', '/bank/users', '/bank/reports/*'],

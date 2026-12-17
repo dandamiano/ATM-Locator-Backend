@@ -14,10 +14,11 @@ import { pool } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { randomToken, sha256Hex, verifySecret } from './crypto.js';
 import { signAccessToken, type Role } from './jwt.js';
-import { requireJwt } from './guards.js';
+import { assertBankActive, requireJwt } from './guards.js';
 import { writeAudit } from '../audit/log.js';
 import { config } from '../config.js';
 import { haversineMeters } from '../geo/haversine.js';
+import { MIN_PASSWORD_LENGTH, changeOwnPassword } from '../services/users.js';
 
 export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/login', async (req) => {
@@ -39,11 +40,16 @@ export async function authRoutes(app: FastifyInstance) {
       display_name: string;
       password_hash: string;
       status: string;
+      bank_status: string | null;
+      must_change_password: boolean;
     }>(
-      `SELECT id, role, bank_id, display_name, password_hash, status
-       FROM users
-       WHERE ($1::text IS NOT NULL AND email = $1)
-          OR ($2::text IS NOT NULL AND employee_id = $2)
+      `SELECT u.id, u.role, u.bank_id, u.display_name, u.password_hash, u.status,
+              u.must_change_password,
+              b.status AS bank_status
+       FROM users u
+       LEFT JOIN banks b ON b.id = u.bank_id
+       WHERE ($1::text IS NOT NULL AND u.email = $1)
+          OR ($2::text IS NOT NULL AND u.employee_id = $2)
        LIMIT 1`,
       [body.data.email ?? null, body.data.employeeId ?? null],
     );
@@ -68,6 +74,16 @@ export async function authRoutes(app: FastifyInstance) {
       throw new AppError('unauthorized', 'Invalid credentials');
     }
 
+    assertBankActive(user.bank_status);
+
+    await writeAudit(pool, {
+      actorUserId: user.id,
+      bankId: user.bank_id,
+      action: 'auth.login',
+      entityType: 'user',
+      entityId: user.id,
+    });
+
     const token = signAccessToken({
       id: user.id,
       role: user.role,
@@ -83,6 +99,7 @@ export async function authRoutes(app: FastifyInstance) {
         role: user.role,
         bankId: user.bank_id,
         displayName: user.display_name,
+        mustChangePassword: user.must_change_password,
       },
     };
   });
@@ -95,6 +112,24 @@ export async function authRoutes(app: FastifyInstance) {
       return null;
     },
   );
+
+  app.post('/auth/password', { preHandler: [requireJwt] }, async (req, reply) => {
+    const body = z
+      .object({
+        currentPassword: z.string().min(1),
+        newPassword: z.string().min(MIN_PASSWORD_LENGTH),
+      })
+      .safeParse(req.body);
+    if (!body.success) {
+      throw new AppError(
+        'validation_error',
+        `The new password needs at least ${MIN_PASSWORD_LENGTH} characters`,
+      );
+    }
+    await changeOwnPassword(req.authUser!, body.data);
+    reply.code(204);
+    return null;
+  });
 
   app.post('/auth/reporter/check-in', async (req) => {
     const body = z
@@ -131,8 +166,10 @@ export async function authRoutes(app: FastifyInstance) {
       lat: number;
       lng: number;
       bank_name: string;
+      bank_status: string;
     }>(
-      `SELECT a.id, a.name, a.site_code, a.bank_id, a.lat, a.lng, b.name AS bank_name
+      `SELECT a.id, a.name, a.site_code, a.bank_id, a.lat, a.lng,
+              b.name AS bank_name, b.status AS bank_status
        FROM atms a
        JOIN banks b ON b.id = a.bank_id
        WHERE upper(a.site_code) = $1 AND a.retired_at IS NULL`,
@@ -175,6 +212,8 @@ export async function authRoutes(app: FastifyInstance) {
       });
       throw new AppError('unauthorized', 'Invalid site or credentials');
     }
+
+    assertBankActive(atm.bank_status);
 
     let gpsWarning = false;
     if (body.data.gps) {

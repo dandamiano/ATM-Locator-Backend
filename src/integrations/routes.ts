@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { pool } from '../db/pool.js';
+import { writeAudit } from '../audit/log.js';
 import { AppError } from '../http/errors.js';
 import { requireApiKey } from '../auth/guards.js';
 import { replaceBrands, replaceServices } from '../atms/helpers.js';
@@ -126,6 +127,14 @@ export async function integrationRoutes(app: FastifyInstance) {
           skipped += 1;
         }
       }
+
+      await writeAudit(pool, {
+        bankId,
+        action: 'atm.bulk_synced',
+        entityType: 'api_credential',
+        entityId: req.apiKeyBank.credentialId,
+        meta: { created, updated, skipped },
+      });
 
       return { created, updated, skipped, errors };
     },

@@ -6,8 +6,6 @@
 
 export {
   BANK_ATM_SELECT,
-  loadBrandsMap,
-  loadServicesMap,
   replaceBrands,
   replaceServices,
   toBankAtmDto as toBankAtm,

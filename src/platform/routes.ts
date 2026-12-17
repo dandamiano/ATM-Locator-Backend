@@ -1,11 +1,21 @@
 import type { FastifyInstance } from 'fastify';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { pool } from '../db/pool.js';
+import { pool, withTransaction } from '../db/pool.js';
 import { AppError } from '../http/errors.js';
 import { requireJwt, requireRoles } from '../auth/guards.js';
 import { config } from '../config.js';
+import { diffFields } from '../audit/diff.js';
 import { writeAudit } from '../audit/log.js';
+import { loadEntityNames } from '../audit/names.js';
+import { errorRateLastHour } from '../http/error-rate.js';
+import { addBankAdmin, createBank, logoUrl } from '../services/banks.js';
+import { MIN_PASSWORD_LENGTH } from '../services/users.js';
+
+const newAdminSchema = z.object({
+  email: z.string().email(),
+  displayName: z.string().min(1).optional(),
+  password: z.string().min(MIN_PASSWORD_LENGTH),
+});
 
 export async function platformRoutes(app: FastifyInstance) {
   const platformAuth = [
@@ -16,7 +26,13 @@ export async function platformRoutes(app: FastifyInstance) {
 
   app.get('/platform/banks', { preHandler: platformAuth }, async () => {
     const { rows } = await pool.query(
-      `SELECT id, name, slug, status, created_at FROM banks ORDER BY name`,
+      `SELECT b.id, b.name, b.slug, b.status, b.logo_object_key, b.brand_color, b.created_at,
+              COUNT(u.id)::int AS admin_count
+       FROM banks b
+       LEFT JOIN users u
+         ON u.bank_id = b.id AND u.role = 'bank_admin' AND u.status = 'active'
+       GROUP BY b.id
+       ORDER BY b.name`,
     );
     return {
       banks: rows.map((b) => ({
@@ -24,6 +40,9 @@ export async function platformRoutes(app: FastifyInstance) {
         name: b.name,
         slug: b.slug,
         status: b.status,
+        logoUrl: logoUrl(b.logo_object_key),
+        brandColor: b.brand_color,
+        adminCount: b.admin_count,
         createdAt: b.created_at.toISOString(),
       })),
     };
@@ -34,32 +53,34 @@ export async function platformRoutes(app: FastifyInstance) {
       .object({
         name: z.string().min(1),
         slug: z.string().regex(/^[a-z0-9-]+$/),
+        admin: newAdminSchema.optional(),
       })
       .safeParse(req.body);
     if (!body.success) {
       throw new AppError('validation_error', 'Invalid bank payload');
     }
-    const id = randomUUID();
-    await pool.query(
-      `INSERT INTO banks (id, name, slug, status) VALUES ($1,$2,$3,'active')`,
-      [id, body.data.name, body.data.slug],
-    );
-    await writeAudit(pool, {
-      actorUserId: req.authUser!.id,
-      bankId: id,
-      action: 'bank.created',
-      entityType: 'bank',
-      entityId: id,
-    });
+    const created = await createBank(req.authUser!.id, body.data);
     reply.code(201);
-    return {
-      id,
-      name: body.data.name,
-      slug: body.data.slug,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-    };
+    return created;
   });
+
+  app.post(
+    '/platform/banks/:bankId/admins',
+    { preHandler: adminOnly },
+    async (req, reply) => {
+      const params = z.object({ bankId: z.string().uuid() }).safeParse(req.params);
+      if (!params.success) throw new AppError('not_found', 'Bank not found');
+      const body = newAdminSchema.safeParse(req.body);
+      if (!body.success) {
+        throw new AppError('validation_error', 'Invalid administrator payload', {
+          issues: body.error.issues,
+        });
+      }
+      const created = await addBankAdmin(params.data.bankId, req.authUser!.id, body.data);
+      reply.code(201);
+      return created;
+    },
+  );
 
   app.patch(
     '/platform/banks/:bankId',
@@ -86,13 +107,30 @@ export async function platformRoutes(app: FastifyInstance) {
       }
       if (!sets.length) throw new AppError('validation_error', 'No changes');
       params.push(bankId);
-      const res = await pool.query(
-        `UPDATE banks SET ${sets.join(', ')} WHERE id = $${params.length}
-         RETURNING id, name, slug, status, created_at`,
-        params,
-      );
-      const b = res.rows[0];
-      if (!b) throw new AppError('not_found', 'Bank not found');
+      const b = await withTransaction(async (tx) => {
+        const before = await tx.query(
+          `SELECT name, status FROM banks WHERE id = $1 FOR UPDATE`,
+          [bankId],
+        );
+        if (!before.rows[0]) throw new AppError('not_found', 'Bank not found');
+        const res = await tx.query(
+          `UPDATE banks SET ${sets.join(', ')} WHERE id = $${params.length}
+           RETURNING id, name, slug, status, created_at`,
+          params,
+        );
+        const changes = diffFields(before.rows[0], res.rows[0], ['name', 'status']);
+        if (Object.keys(changes).length > 0) {
+          await writeAudit(tx, {
+            actorUserId: req.authUser!.id,
+            bankId,
+            action: 'bank.updated',
+            entityType: 'bank',
+            entityId: bankId,
+            meta: { changes },
+          });
+        }
+        return res.rows[0];
+      });
       return {
         id: b.id,
         name: b.name,
@@ -138,7 +176,7 @@ export async function platformRoutes(app: FastifyInstance) {
       byStatus,
       staleAtmCount: Number(stale.rows[0]?.c ?? 0),
       queueEventsLastHour: Number(qEvents.rows[0]?.c ?? 0),
-      apiErrorRate: 0,
+      apiErrorRate: errorRateLastHour(),
     };
   });
 
@@ -178,9 +216,14 @@ export async function platformRoutes(app: FastifyInstance) {
       `SELECT id, at, actor_user_id, bank_id, action, entity_type, entity_id, meta_json
        FROM audit_events
        WHERE ${whereSql}
-       ORDER BY at DESC
+       ORDER BY at DESC, id
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
+    );
+
+    const names = await loadEntityNames(
+      pool,
+      rows.flatMap((r) => [r.actor_user_id, r.entity_id]),
     );
 
     return {
@@ -188,6 +231,8 @@ export async function platformRoutes(app: FastifyInstance) {
         id: r.id,
         at: r.at.toISOString(),
         actorUserId: r.actor_user_id,
+        actorName: names.get(r.actor_user_id) ?? null,
+        entityName: names.get(r.entity_id) ?? null,
         bankId: r.bank_id,
         action: r.action,
         entityType: r.entity_type,

@@ -10,6 +10,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import PDFDocument from 'pdfkit';
+import QRCode from 'qrcode';
 import { z } from 'zod';
 import { AppError } from '../http/errors.js';
 import {
@@ -22,6 +23,8 @@ import { requireBankId } from '../tenancy/assert.js';
 import * as bankService from '../services/banks.js';
 import * as atmService from '../services/atms.js';
 import * as userService from '../services/users.js';
+
+const LOGO_EXTENSIONS = ['png', 'svg'];
 
 export async function bankRoutes(app: FastifyInstance) {
   const bankAuth = [requireJwt, requireBankTenant];
@@ -36,9 +39,22 @@ export async function bankRoutes(app: FastifyInstance) {
     '/bank/profile',
     { preHandler: [...bankAuth, requireRoles('bank_admin')] },
     async (req) => {
-      const body = z.object({ name: z.string().min(1).optional() }).safeParse(req.body);
+      const body = z
+        .object({
+          name: z.string().min(1).optional(),
+          brandColor: z
+            .string()
+            .regex(/^#[0-9a-f]{6}$/i)
+            .nullable()
+            .optional(),
+        })
+        .safeParse(req.body);
       if (!body.success) throw new AppError('validation_error', 'Invalid body');
-      return bankService.patchProfile(requireBankId(req.authUser!), body.data.name);
+      return bankService.patchProfile(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        body.data,
+      );
     },
   );
 
@@ -49,13 +65,15 @@ export async function bankRoutes(app: FastifyInstance) {
       const file = await req.file();
       if (!file) throw new AppError('validation_error', 'file required');
       const bankId = requireBankId(req.authUser!);
-      const ext = file.filename.includes('.')
-        ? file.filename.split('.').pop()
-        : 'png';
+      // Served publicly from /files, so only image types are stored.
+      const ext = file.filename.split('.').pop()?.toLowerCase() ?? '';
+      if (!LOGO_EXTENSIONS.includes(ext)) {
+        throw new AppError('validation_error', 'The logo must be a PNG or SVG file');
+      }
       const key = `logos/${bankId}.${ext}`;
       await mkdir(join(config.objectStoreDir, 'logos'), { recursive: true });
       await pipeline(file.file, createWriteStream(join(config.objectStoreDir, key)));
-      return bankService.setLogoObjectKey(bankId, key);
+      return bankService.setLogoObjectKey(bankId, req.authUser!.id, key);
     },
   );
 
@@ -86,6 +104,7 @@ export async function bankRoutes(app: FastifyInstance) {
       }
       const created = await userService.createUser(
         requireBankId(req.authUser!),
+        req.authUser!.id,
         body.data,
       );
       reply.code(201);
@@ -117,7 +136,12 @@ export async function bankRoutes(app: FastifyInstance) {
         })
         .safeParse(req.body);
       if (!body.success) throw new AppError('validation_error', 'Invalid patch');
-      return userService.patchUser(requireBankId(req.authUser!), userId, body.data);
+      return userService.patchUser(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        userId,
+        body.data,
+      );
     },
   );
 
@@ -126,7 +150,11 @@ export async function bankRoutes(app: FastifyInstance) {
     { preHandler: [...bankAuth, requireRoles('bank_admin')] },
     async (req, reply) => {
       const { userId } = req.params as { userId: string };
-      await userService.deactivateUser(requireBankId(req.authUser!), userId);
+      await userService.deactivateUser(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        userId,
+      );
       reply.code(204);
       return null;
     },
@@ -177,6 +205,7 @@ export async function bankRoutes(app: FastifyInstance) {
       }
       const created = await atmService.createAtm(
         requireBankId(req.authUser!),
+        req.authUser!.id,
         body.data,
       );
       reply.code(201);
@@ -217,6 +246,7 @@ export async function bankRoutes(app: FastifyInstance) {
       return atmService.patchAtm({
         bankId: requireBankId(req.authUser!),
         atmId,
+        actorUserId: req.authUser!.id,
         role: req.authUser!.role,
         body: body.data,
       });
@@ -228,7 +258,11 @@ export async function bankRoutes(app: FastifyInstance) {
     { preHandler: [...bankAuth, requireRoles('bank_admin')] },
     async (req, reply) => {
       const { atmId } = req.params as { atmId: string };
-      await atmService.retireAtm(requireBankId(req.authUser!), atmId);
+      await atmService.retireAtm(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        atmId,
+      );
       reply.code(204);
       return null;
     },
@@ -243,20 +277,28 @@ export async function bankRoutes(app: FastifyInstance) {
         requireBankId(req.authUser!),
         atmId,
       );
+      // Check-in reads the QR payload as the site code.
+      const qrCode = await QRCode.toBuffer(atm.site_code, { width: 600, margin: 1 });
       const doc = new PDFDocument({ size: 'A4', margin: 50 });
       const chunks: Buffer[] = [];
       doc.on('data', (c) => chunks.push(c as Buffer));
       const done = new Promise<Buffer>((resolve) => {
         doc.on('end', () => resolve(Buffer.concat(chunks)));
       });
-      doc.fontSize(20).text('ATM Site Code Sheet', { align: 'center' });
+      doc.fontSize(14).text(atm.bank_name, { align: 'center' });
+      doc.moveDown(0.5);
+      doc.fontSize(24).text(atm.name, { align: 'center' });
       doc.moveDown();
-      doc.fontSize(14).text(`Name: ${atm.name}`);
-      doc.text(`Site Code: ${atm.site_code}`);
-      doc.moveDown();
-      doc.fontSize(12).text(
-        `Scan / enter site code ${atm.site_code} in the queue reporter app.`,
-      );
+      const qrSize = 280;
+      doc.image(qrCode, (doc.page.width - qrSize) / 2, doc.y, { width: qrSize });
+      doc.y += qrSize + 20;
+      doc.fontSize(20).text(atm.site_code, { align: 'center' });
+      doc.moveDown(0.5);
+      doc
+        .fontSize(12)
+        .text('Scan this code, or enter the site code, in the queue reporter app.', {
+          align: 'center',
+        });
       doc.end();
       const pdf = await done;
       reply
@@ -301,7 +343,11 @@ export async function bankRoutes(app: FastifyInstance) {
     { preHandler: [...bankAuth, requireRoles('bank_admin')] },
     async (req, reply) => {
       const { keyId } = req.params as { keyId: string };
-      await bankService.revokeApiKey(requireBankId(req.authUser!), keyId);
+      await bankService.revokeApiKey(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        keyId,
+      );
       reply.code(204);
       return null;
     },
