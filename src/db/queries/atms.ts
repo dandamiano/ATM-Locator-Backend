@@ -71,7 +71,17 @@ export const PUBLIC_ATM_SELECT_COLS = `
   ), '{}') AS card_brands,
   w.q AS wait_q, w.t_seconds AS wait_t, w.w_minutes AS wait_w,
   w.congestion AS wait_congestion, w.source AS wait_source,
-  w.computed_at AS wait_computed_at, w.observation_at AS wait_observation_at
+  w.computed_at AS wait_computed_at, w.observation_at AS wait_observation_at,
+  (
+    SELECT json_build_object(
+      'startsAt', to_char(m.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'endsAt', to_char(m.ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+    FROM atm_maintenance m
+    WHERE m.atm_id = a.id AND m.cancelled_at IS NULL AND m.finished_at IS NULL
+      AND m.starts_at < now() + interval '7 days'
+    ORDER BY m.starts_at
+    LIMIT 1
+  ) AS planned_maintenance
 `;
 
 export async function replaceServices(

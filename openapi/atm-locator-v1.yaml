@@ -861,6 +861,10 @@ paths:
                 status:
                   type: string
                   enum: [operational, out_of_cash, out_of_service, maintenance, temporarily_unavailable]
+                note:
+                  type: string
+                  maxLength: 200
+                  description: Why the status changed; kept in each ATM's history and in alert emails.
       responses:
         '200':
           description: Done
@@ -896,6 +900,135 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MaintenanceWindowList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Bank]
+      summary: Plan one window for many ATMs
+      description: >-
+        Requires `bank_admin` or `bank_operator`. The same rules as for one ATM. Either all ATMs are
+        planned or none: if one already has maintenance in that time, nothing is planned (409,
+        naming the ATMs).
+      operationId: bankPlanMaintenanceMany
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [atmIds, startsAt, endsAt]
+              properties:
+                atmIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    format: uuid
+                startsAt:
+                  type: string
+                  format: date-time
+                endsAt:
+                  type: string
+                  format: date-time
+                note:
+                  type: string
+                  maxLength: 200
+      responses:
+        '201':
+          description: Planned
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [planned]
+                properties:
+                  planned:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Some ATMs already have maintenance planned in that time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /bank/atms/{atmId}/history:
+    get:
+      tags: [Bank]
+      summary: An ATM's status history and availability
+      description: >-
+        Every status the ATM had in the period, newest first, with who changed it and why, and its
+        availability per day. Planned maintenance is listed but not counted. Requires `bank_admin`
+        or `bank_operator`.
+      operationId: bankAtmHistory
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: atmId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: days
+          in: query
+          schema:
+            type: integer
+            enum: [7, 30, 90]
+            default: 30
+      responses:
+        '200':
+          description: History
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AtmHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /bank/alerts:
+    get:
+      tags: [Bank]
+      summary: Alerts in the back office
+      description: >-
+        The same events as the alert emails, whether or not email is set up: ATMs out of action
+        longer than the bank's alert time, and ATMs working again after such an outage (for 3
+        days). Planned maintenance is never an alert. Newest first, at most 50. Requires
+        `bank_admin` or `bank_operator`.
+      operationId: bankListAlerts
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /bank/alerts/seen:
+    post:
+      tags: [Bank]
+      summary: Mark the alerts as seen
+      description: For the signed-in person only.
+      operationId: bankMarkAlertsSeen
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Seen
         '403':
           $ref: '#/components/responses/Forbidden'
 
@@ -1869,6 +2002,20 @@ components:
         directionsHint:
           type: string
           nullable: true
+        plannedMaintenance:
+          type: object
+          nullable: true
+          description: >-
+            Planned maintenance running now or starting within 7 days, soonest first. The ATM is
+            closed in that time.
+          required: [startsAt, endsAt]
+          properties:
+            startsAt:
+              type: string
+              format: date-time
+            endsAt:
+              type: string
+              format: date-time
 
     PublicAtmListResponse:
       type: object
@@ -2051,6 +2198,9 @@ components:
         weeklySummary:
           type: boolean
           description: A summary of the past week every Monday morning, to the same addresses.
+        monthlyReport:
+          type: boolean
+          description: Last month's PDF report on the 1st of each month, to the same addresses.
 
     MaintenanceWindow:
       type: object
@@ -2097,6 +2247,101 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MaintenanceWindow'
+
+    AtmHistory:
+      type: object
+      required: [days, availability, downSeconds, plannedSeconds, daily, items]
+      properties:
+        days:
+          type: integer
+        availability:
+          type: number
+          nullable: true
+          description: Percent of the time working, planned maintenance left out.
+        downSeconds:
+          type: integer
+        plannedSeconds:
+          type: integer
+        daily:
+          type: array
+          items:
+            type: object
+            required: [date, percent]
+            properties:
+              date:
+                type: string
+                format: date
+              percent:
+                type: number
+                nullable: true
+        items:
+          type: array
+          description: Newest first, at most 200.
+          items:
+            type: object
+            required: [status, startedAt, endedAt, seconds, planned, note, changedBy]
+            properties:
+              status:
+                $ref: '#/components/schemas/AtmStatus'
+              startedAt:
+                type: string
+                format: date-time
+                nullable: true
+                description: Null when the status began before records did.
+              endedAt:
+                type: string
+                format: date-time
+                nullable: true
+                description: Null for the current status.
+              seconds:
+                type: integer
+              planned:
+                type: boolean
+                description: Caused by planned maintenance; the note is then the window's.
+              note:
+                type: string
+                nullable: true
+              changedBy:
+                type: string
+                nullable: true
+
+    AlertList:
+      type: object
+      required: [items, unread]
+      properties:
+        unread:
+          type: integer
+        items:
+          type: array
+          items:
+            type: object
+            required: [kind, atmId, atmName, siteCode, status, since, at, note, unread]
+            properties:
+              kind:
+                type: string
+                enum: [down, restored]
+              atmId:
+                type: string
+                format: uuid
+              atmName:
+                type: string
+              siteCode:
+                type: string
+              status:
+                $ref: '#/components/schemas/AtmStatus'
+              since:
+                type: string
+                format: date-time
+                nullable: true
+              at:
+                type: string
+                format: date-time
+                description: When this became an alert.
+              note:
+                type: string
+                nullable: true
+              unread:
+                type: boolean
 
     AtmImportRow:
       type: object
@@ -2408,6 +2653,10 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/AtmStatus'
+        statusNote:
+          type: string
+          maxLength: 200
+          description: Why the status changed. Kept only together with a status change.
         activeLanes:
           type: integer
           minimum: 1

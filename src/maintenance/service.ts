@@ -87,12 +87,10 @@ export async function listUpcoming(bankId: string, days = 7) {
   return rows.map(toDto);
 }
 
-export async function planWindow(
-  bankId: string,
-  actorUserId: string,
-  atmId: string,
-  input: { startsAt: string; endsAt: string; note?: string },
-) {
+type PlanInput = { startsAt: string; endsAt: string; note?: string };
+
+/** The window's times, once checked. */
+function timesOf(input: PlanInput) {
   const starts = new Date(input.startsAt);
   const ends = new Date(input.endsAt);
   const now = Date.now();
@@ -106,7 +104,75 @@ export async function planWindow(
   if (ends.getTime() - starts.getTime() > MAX_WINDOW_DAYS * 86_400_000) {
     throw new AppError('validation_error', `A window can last at most ${MAX_WINDOW_DAYS} days`);
   }
+  return { starts, ends };
+}
 
+export const MAX_PLAN_ATMS = 200;
+
+/**
+ * The same window for many ATMs, e.g. all ATMs of a town during a planned power cut. Either all are
+ * planned or none: an ATM that already has maintenance in that time stops the whole plan.
+ */
+export async function planWindows(
+  bankId: string,
+  actorUserId: string,
+  atmIds: string[],
+  input: PlanInput,
+) {
+  const { starts, ends } = timesOf(input);
+  const ids = [...new Set(atmIds)];
+  await withTransaction(async (tx) => {
+    const atms = await tx.query(
+      `SELECT id FROM atms WHERE id = ANY($1::uuid[]) AND bank_id = $2 AND retired_at IS NULL
+       ORDER BY id FOR UPDATE`,
+      [ids, bankId],
+    );
+    if (atms.rowCount !== ids.length) {
+      throw new AppError('not_found', 'Some of these ATMs were not found. Reload and try again.');
+    }
+    const { rows: busy } = await tx.query<{ name: string }>(
+      `SELECT DISTINCT a.name FROM atm_maintenance m JOIN atms a ON a.id = m.atm_id
+       WHERE m.atm_id = ANY($1::uuid[]) AND m.cancelled_at IS NULL AND m.finished_at IS NULL
+         AND m.starts_at < $3 AND m.ends_at > $2
+       ORDER BY a.name`,
+      [ids, starts, ends],
+    );
+    if (busy.length > 0) {
+      const names = busy.slice(0, 3).map((row) => row.name).join(', ');
+      const more = busy.length > 3 ? ` and ${busy.length - 3} more` : '';
+      throw new AppError(
+        'conflict',
+        `Already planned in that time: ${names}${more}. Leave ${busy.length === 1 ? 'it' : 'them'} out and try again.`,
+      );
+    }
+    const note = input.note?.trim() ?? '';
+    await tx.query(
+      `INSERT INTO atm_maintenance (atm_id, bank_id, starts_at, ends_at, note, created_by)
+       SELECT id, $2, $3, $4, $5, $6 FROM unnest($1::uuid[]) AS id`,
+      [ids, bankId, starts, ends, note, actorUserId],
+    );
+    for (const atmId of ids) {
+      await writeAudit(tx, {
+        actorUserId,
+        bankId,
+        action: 'atm.maintenance_planned',
+        entityType: 'atm',
+        entityId: atmId,
+        meta: { startsAt: starts.toISOString(), endsAt: ends.toISOString(), bulk: true },
+      });
+    }
+  });
+  await runMaintenance();
+  return { planned: ids.length };
+}
+
+export async function planWindow(
+  bankId: string,
+  actorUserId: string,
+  atmId: string,
+  input: PlanInput,
+) {
+  const { starts, ends } = timesOf(input);
   const id = await withTransaction(async (tx) => {
     const atm = await tx.query(
       `SELECT id FROM atms WHERE id = $1 AND bank_id = $2 AND retired_at IS NULL FOR UPDATE`,

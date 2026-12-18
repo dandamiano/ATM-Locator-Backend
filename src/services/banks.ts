@@ -30,9 +30,10 @@ export async function getProfile(bankId: string) {
     alert_emails: string[];
     alert_after_minutes: number;
     weekly_summary: boolean;
+    monthly_report: boolean;
   }>(
     `SELECT id, name, slug, status, logo_object_key, brand_color, alert_emails, alert_after_minutes,
-            weekly_summary
+            weekly_summary, monthly_report
      FROM banks WHERE id = $1`,
     [bankId],
   );
@@ -50,6 +51,8 @@ export async function getProfile(bankId: string) {
       afterMinutes: b.alert_after_minutes,
       /** A summary of the past week every Monday morning, to the same addresses. */
       weeklySummary: b.weekly_summary,
+      /** Last month's PDF report on the 1st of each month, to the same addresses. */
+      monthlyReport: b.monthly_report,
       /** False while the server has no mail server (SMTP_URL): then no alert goes out. */
       mailReady: Boolean(config.smtpUrl),
     },
@@ -63,7 +66,12 @@ export const MAX_ALERT_EMAILS = 10;
 export type ProfilePatch = {
   name?: string;
   brandColor?: string | null;
-  alerts?: { emails: string[]; afterMinutes: number; weeklySummary?: boolean };
+  alerts?: {
+    emails: string[];
+    afterMinutes: number;
+    weeklySummary?: boolean;
+    monthlyReport?: boolean;
+  };
 };
 
 /** `brandColor: null` goes back to the standard colour. */
@@ -85,6 +93,7 @@ export async function patchProfile(
     alertEmails: emails,
     alertAfterMinutes: patch.alerts?.afterMinutes ?? before.alerts.afterMinutes,
     weeklySummary: patch.alerts?.weeklySummary ?? before.alerts.weeklySummary,
+    monthlyReport: patch.alerts?.monthlyReport ?? before.alerts.monthlyReport,
   };
   const changes = diffFields(
     {
@@ -92,22 +101,24 @@ export async function patchProfile(
       alertEmails: before.alerts.emails,
       alertAfterMinutes: before.alerts.afterMinutes,
       weeklySummary: before.alerts.weeklySummary,
+      monthlyReport: before.alerts.monthlyReport,
     },
     after,
-    ['name', 'brandColor', 'alertEmails', 'alertAfterMinutes', 'weeklySummary'],
+    ['name', 'brandColor', 'alertEmails', 'alertAfterMinutes', 'weeklySummary', 'monthlyReport'],
   );
   if (Object.keys(changes).length > 0) {
     await withTransaction(async (tx) => {
       await tx.query(
         `UPDATE banks SET name = $1, brand_color = $2, alert_emails = $3, alert_after_minutes = $4,
-                          weekly_summary = $5
-         WHERE id = $6`,
+                          weekly_summary = $5, monthly_report = $6
+         WHERE id = $7`,
         [
           after.name,
           after.brandColor,
           after.alertEmails,
           after.alertAfterMinutes,
           after.weeklySummary,
+          after.monthlyReport,
           bankId,
         ],
       );

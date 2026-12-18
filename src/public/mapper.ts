@@ -29,6 +29,7 @@ const ALLOWED_KEYS = new Set([
   'sourceType',
   'distanceMeters',
   'directionsHint',
+  'plannedMaintenance',
 ]);
 
 export type PublicAtmRow = {
@@ -53,6 +54,7 @@ export type PublicAtmRow = {
   wait_source?: string | null;
   wait_computed_at?: Date | null;
   wait_observation_at?: Date | null;
+  planned_maintenance?: { startsAt: string; endsAt: string } | null;
 };
 
 export type PublicAtmDto = {
@@ -77,6 +79,8 @@ export type PublicAtmDto = {
   sourceType?: string | null;
   distanceMeters?: number | null;
   directionsHint?: string | null;
+  /** The running or next planned maintenance within 7 days; the bank's note is not shown. */
+  plannedMaintenance?: { startsAt: string; endsAt: string } | null;
 };
 
 function hoursSummary(hoursJson: unknown): string | null {
@@ -116,6 +120,7 @@ export function mapPublicAtm(
     status: row.status,
     services: row.services ?? [],
     cardBrands: row.card_brands ?? [],
+    plannedMaintenance: row.planned_maintenance ?? null,
   };
 
   if (wait) {

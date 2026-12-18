@@ -12,6 +12,7 @@
 import { config } from '../config.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { escapeHtml, type SendMail } from '../mail/mailer.js';
+import { runMonthlyReports } from './monthly.js';
 import { runWeeklySummaries } from './weekly.js';
 
 /** Statuses in which customers cannot withdraw cash. */
@@ -38,6 +39,8 @@ type AlertRow = {
   bank_name: string;
   emails: string[];
   after_minutes: number;
+  /** Why the status changed, as the person who changed it wrote. */
+  note: string | null;
 };
 
 const time = (date: Date) =>
@@ -108,7 +111,7 @@ async function carryOver() {
 
 const select = (extra = '') => `
   SELECT ${extra} h.id, h.status, COALESCE(h.started_at, h.recorded_at) AS since,
-         h.started_at IS NOT NULL AS since_known,
+         h.started_at IS NOT NULL AS since_known, h.note,
          a.id AS atm_id, a.name AS atm_name, a.site_code, a.town,
          b.id AS bank_id, b.name AS bank_name, b.alert_emails AS emails,
          b.alert_after_minutes AS after_minutes
@@ -137,7 +140,7 @@ async function sendOverdue(send: SendMail) {
           : `${count} ATMs are out of action`;
       const intro = `${count === 1 ? 'This ATM has' : 'These ATMs have'} been out of action for more than ${hoursText(first.after_minutes)}:`;
       const body = render(intro, bank, (row) =>
-        `${STATUS_NAMES[row.status] ?? row.status} ${row.since_known ? 'since' : 'since at least'} ${time(row.since)}`,
+        `${STATUS_NAMES[row.status] ?? row.status} ${row.since_known ? 'since' : 'since at least'} ${time(row.since)}${row.note ? `. Reason: ${row.note}` : ''}`,
       );
       await send({ to: first.emails, subject: `${first.bank_name}: ${subject}`, ...body });
       await tx.query(`UPDATE atm_status_history SET alerted_at = now() WHERE id = ANY($1::bigint[])`, [
@@ -194,7 +197,7 @@ export async function runAlerts(send: SendMail) {
   return { alerted, restored };
 }
 
-/** Runs `runAlerts` and the weekly summaries every ALERT_CHECK_SEC, never two at once. Returns a stop function. */
+/** Runs `runAlerts`, the weekly summaries and the monthly reports every ALERT_CHECK_SEC, never two at once. Returns a stop function. */
 export function startAlerts(send: SendMail, log: (message: string, error?: unknown) => void) {
   let running = false;
   const tick = async () => {
@@ -205,6 +208,8 @@ export function startAlerts(send: SendMail, log: (message: string, error?: unkno
       if (alerted || restored) log(`Alerts sent: ${alerted} out of action, ${restored} working again`);
       const weekly = await runWeeklySummaries(send, log);
       if (weekly.sent) log(`Weekly summaries sent: ${weekly.sent}`);
+      const monthly = await runMonthlyReports(send, log);
+      if (monthly.sent) log(`Monthly reports sent: ${monthly.sent}`);
     } catch (error) {
       log('Sending alerts failed; trying again next run', error);
     } finally {

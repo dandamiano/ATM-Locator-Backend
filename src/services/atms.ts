@@ -5,6 +5,7 @@
  */
 
 import { diffFields } from '../audit/diff.js';
+import { noteStatusChange } from '../atms/history.js';
 import { writeAudit } from '../audit/log.js';
 import type { Role } from '../auth/jwt.js';
 import { AppError } from '../http/errors.js';
@@ -104,6 +105,8 @@ export async function patchAtm(input: {
     lng?: number;
     hours?: string;
     status?: string;
+    /** Why the status changed, e.g. "Card reader jammed". Kept only with a status change. */
+    statusNote?: string;
     activeLanes?: number;
     services?: Record<string, boolean>;
     cardBrands?: Record<string, boolean>;
@@ -149,7 +152,13 @@ export async function patchAtm(input: {
     if (b.cardBrands) await replaceBrands(tx, input.atmId, b.cardBrands);
 
     const updated = toBankAtmDto((await getBankAtm(tx, input.atmId))!);
-    const changes = diffFields(toBankAtmDto(existing), updated, Object.keys(b));
+    const changes = diffFields(
+      toBankAtmDto(existing),
+      updated,
+      Object.keys(b).filter((key) => key !== 'statusNote'),
+    );
+    const note = changes.status ? b.statusNote?.trim() || undefined : undefined;
+    if (changes.status) await noteStatusChange(tx, [input.atmId], input.actorUserId, note);
     if (Object.keys(changes).length > 0) {
       await writeAudit(tx, {
         actorUserId: input.actorUserId,
@@ -157,7 +166,7 @@ export async function patchAtm(input: {
         action: 'atm.updated',
         entityType: 'atm',
         entityId: input.atmId,
-        meta: { changes },
+        meta: { changes, ...(note && { note }) },
       });
     }
     return updated;
@@ -208,7 +217,9 @@ export async function setStatuses(
   actorUserId: string,
   atmIds: string[],
   status: string,
+  note?: string,
 ) {
+  const reason = note?.trim() || undefined;
   return withTransaction(async (tx) => {
     const { rows } = await tx.query<{ id: string; status: string }>(
       `SELECT id, status FROM atms
@@ -225,6 +236,12 @@ export async function setStatuses(
         `UPDATE atms SET status = $2, updated_at = now() WHERE id = ANY($1::uuid[])`,
         [changing.map((row) => row.id), status],
       );
+      await noteStatusChange(
+        tx,
+        changing.map((row) => row.id),
+        actorUserId,
+        reason,
+      );
     }
     for (const row of changing) {
       await writeAudit(tx, {
@@ -233,7 +250,11 @@ export async function setStatuses(
         action: 'atm.updated',
         entityType: 'atm',
         entityId: row.id,
-        meta: { changes: { status: { from: row.status, to: status } }, bulk: true },
+        meta: {
+          changes: { status: { from: row.status, to: status } },
+          bulk: true,
+          ...(reason && { note: reason }),
+        },
       });
     }
     return { updated: changing.length, unchanged: rows.length - changing.length };

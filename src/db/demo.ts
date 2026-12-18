@@ -222,6 +222,17 @@ async function main() {
   }
   for (const id of atmIds) await recomputeWait(pool, id);
 
+  // Reasons for today's outages, as staff would write them.
+  await pool.query(
+    `UPDATE atm_status_history SET note = CASE status
+       WHEN 'out_of_cash' THEN 'Cash delivery due this afternoon'
+       WHEN 'out_of_service' THEN 'Card reader jammed, technician called'
+       WHEN 'maintenance' THEN 'Replacing the receipt printer'
+     END
+     WHERE bank_id = $1 AND ended_at IS NULL AND status <> 'operational'`,
+    [bankId],
+  );
+
   // One window of planned maintenance tomorrow morning, to show on the dashboard.
   await pool.query(
     `INSERT INTO atm_maintenance (atm_id, bank_id, starts_at, ends_at, note)

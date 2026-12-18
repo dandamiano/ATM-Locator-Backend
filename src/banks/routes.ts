@@ -25,6 +25,8 @@ import * as atmService from '../services/atms.js';
 import * as userService from '../services/users.js';
 import * as maintenance from '../maintenance/service.js';
 import { AuditQuery, listAudit } from '../audit/list.js';
+import { atmHistory, HISTORY_DAYS } from '../atms/history.js';
+import { listAlerts, markAlertsSeen } from '../alerts/inbox.js';
 
 const LOGO_EXTENSIONS = ['png', 'svg'];
 
@@ -103,6 +105,7 @@ export async function bankRoutes(app: FastifyInstance) {
                   (bankService.ALERT_AFTER_MINUTES as readonly number[]).includes(value),
                 ),
               weeklySummary: z.boolean().optional(),
+              monthlyReport: z.boolean().optional(),
             })
             .optional(),
         })
@@ -324,6 +327,7 @@ export async function bankRoutes(app: FastifyInstance) {
         .object({
           atmIds: z.array(z.string().uuid()).min(1).max(atmService.MAX_BULK_ATMS),
           status: z.enum(STATUSES),
+          note: z.string().max(200).optional(),
         })
         .safeParse(req.body);
       if (!body.success) {
@@ -336,6 +340,7 @@ export async function bankRoutes(app: FastifyInstance) {
         req.authUser!.id,
         body.data.atmIds,
         body.data.status,
+        body.data.note,
       );
     },
   );
@@ -344,6 +349,66 @@ export async function bankRoutes(app: FastifyInstance) {
     '/bank/maintenance',
     { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
     async (req) => ({ items: await maintenance.listUpcoming(requireBankId(req.authUser!), 30) }),
+  );
+
+  // One window for many ATMs, e.g. a planned power cut in a town.
+  app.post(
+    '/bank/maintenance',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req, reply) => {
+      const body = z
+        .object({
+          atmIds: z.array(z.string().uuid()).min(1).max(maintenance.MAX_PLAN_ATMS),
+          startsAt: z.string().datetime({ offset: true }),
+          endsAt: z.string().datetime({ offset: true }),
+          note: z.string().trim().max(200).optional(),
+        })
+        .safeParse(req.body);
+      if (!body.success) {
+        throw new AppError('validation_error', 'Choose up to 200 ATMs, a start and an end', {
+          issues: body.error.issues,
+        });
+      }
+      const { atmIds, ...window } = body.data;
+      const result = await maintenance.planWindows(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        atmIds,
+        window,
+      );
+      reply.code(201);
+      return result;
+    },
+  );
+
+  app.get(
+    '/bank/atms/:atmId/history',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req) => {
+      const atmId = atmIdOf(req.params);
+      const days = Number((req.query as { days?: string }).days ?? 30);
+      if (!(HISTORY_DAYS as readonly number[]).includes(days)) {
+        throw new AppError('validation_error', `Days must be one of ${HISTORY_DAYS.join(', ')}`);
+      }
+      return atmHistory(requireBankId(req.authUser!), atmId, days);
+    },
+  );
+
+  // Alerts in the back office: the same events as the alert emails.
+  app.get(
+    '/bank/alerts',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req) => listAlerts(requireBankId(req.authUser!), req.authUser!.id),
+  );
+
+  app.post(
+    '/bank/alerts/seen',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req, reply) => {
+      await markAlertsSeen(req.authUser!.id);
+      reply.code(204);
+      return null;
+    },
   );
 
   app.get(
@@ -428,6 +493,7 @@ export async function bankRoutes(app: FastifyInstance) {
           lng: z.number().optional(),
           hours: z.string().optional(),
           status: z.string().optional(),
+          statusNote: z.string().max(200).optional(),
           activeLanes: z.number().int().min(1).optional(),
           services: z.record(z.string(), z.boolean()).optional(),
           cardBrands: z.record(z.string(), z.boolean()).optional(),
