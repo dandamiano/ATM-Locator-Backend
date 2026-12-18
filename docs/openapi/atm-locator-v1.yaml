@@ -397,7 +397,7 @@ paths:
                   users:
                     type: array
                     items:
-                      $ref: '#/components/schemas/BankUser'
+                      $ref: '#/components/schemas/BankUserListItem'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1516,6 +1516,24 @@ components:
         status:
           type: string
           enum: [active, disabled]
+
+    BankUserListItem:
+      allOf:
+        - $ref: '#/components/schemas/BankUser'
+        - type: object
+          required: [mustChangePassword, createdAt, lastSignInAt]
+          properties:
+            mustChangePassword:
+              type: boolean
+              description: True until the person replaces a password somebody else set.
+            createdAt:
+              type: string
+              format: date-time
+            lastSignInAt:
+              type: string
+              format: date-time
+              nullable: true
+              description: Last back-office sign-in or ATM check-in; null if never.
 
     BankUserCreate:
       type: object

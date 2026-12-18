@@ -117,11 +117,19 @@ describe('audit trail', () => {
       password: PASSWORD,
     });
     expect(user.status).toBe(201);
+    const listed = async () =>
+      (await call('GET', '/bank/users', adminToken)).body.users.find(
+        (u: { id: string }) => u.id === user.body.id,
+      );
+    expect(await listed()).toMatchObject({ mustChangePassword: true, lastSignInAt: null });
     await call('PATCH', `/bank/users/${user.body.id}`, adminToken, {
       role: 'bank_admin',
       password: 'AnotherPass1!',
     });
     const opsToken = await activate(`ops-${tag}@example.com`, 'AnotherPass1!');
+    const signedIn = await listed();
+    expect(signedIn.mustChangePassword).toBe(false);
+    expect(Date.now() - Date.parse(signedIn.lastSignInAt)).toBeLessThan(60_000);
     expect((await call('GET', '/bank/atms', opsToken)).status).toBe(200);
 
     await call('DELETE', `/bank/users/${user.body.id}`, adminToken);

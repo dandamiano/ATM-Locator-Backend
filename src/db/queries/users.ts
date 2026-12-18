@@ -27,11 +27,35 @@ export function toUserDto(u: UserRow) {
   };
 }
 
+export type UserListRow = UserRow & {
+  must_change_password: boolean;
+  created_at: Date;
+  last_sign_in_at: Date | null;
+};
+
+/** The list adds when each person last signed in or checked in at an ATM, from the audit log. */
+export function toUserListDto(u: UserListRow) {
+  return {
+    ...toUserDto(u),
+    mustChangePassword: u.must_change_password,
+    createdAt: u.created_at.toISOString(),
+    lastSignInAt: u.last_sign_in_at?.toISOString() ?? null,
+  };
+}
+
 export async function listBankUsers(db: DbClient, bankId: string) {
-  const { rows } = await db.query<UserRow>(
-    `SELECT id, email, employee_id, display_name, role, status
-     FROM users WHERE bank_id = $1
-     ORDER BY display_name`,
+  const { rows } = await db.query<UserListRow>(
+    `SELECT u.id, u.email, u.employee_id, u.display_name, u.role, u.status,
+            u.must_change_password, u.created_at, s.last_sign_in_at
+     FROM users u
+     LEFT JOIN (
+       SELECT actor_user_id, max(at) AS last_sign_in_at
+       FROM audit_events
+       WHERE bank_id = $1 AND action IN ('auth.login', 'reporter.check_in')
+       GROUP BY actor_user_id
+     ) s ON s.actor_user_id = u.id
+     WHERE u.bank_id = $1
+     ORDER BY u.display_name`,
     [bankId],
   );
   return rows;

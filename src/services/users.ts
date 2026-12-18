@@ -16,7 +16,7 @@ export const MIN_PASSWORD_LENGTH = 8;
 
 export async function listUsers(bankId: string) {
   const rows = await usersQ.listBankUsers(pool, bankId);
-  return { users: rows.map(usersQ.toUserDto) };
+  return { users: rows.map(usersQ.toUserListDto) };
 }
 
 export async function getUser(bankId: string, userId: string) {
