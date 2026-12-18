@@ -2,7 +2,7 @@
  * @module alerts/job
  * @layer service
  * @description Emails a bank when an ATM stays out of action longer than the bank chose, and again
- * when it works again. One email per bank and run lists every ATM, and one outage is reported once,
+ * when it works again. Planned maintenance sends no alert. One email per bank and run lists every ATM, and one outage is reported once,
  * even if its cause changes (e.g. out of cash, then out of service).
  *
  * Rows are claimed with FOR UPDATE SKIP LOCKED, so that two API instances do not send the same
@@ -12,6 +12,7 @@
 import { config } from '../config.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { escapeHtml, type SendMail } from '../mail/mailer.js';
+import { runWeeklySummaries } from './weekly.js';
 
 /** Statuses in which customers cannot withdraw cash. */
 const OUT_OF_ACTION = ['out_of_service', 'out_of_cash', 'temporarily_unavailable', 'maintenance'];
@@ -96,7 +97,7 @@ async function carryOver() {
        FROM atm_status_history cur
        WHERE old.alerted_at IS NOT NULL AND old.restored_at IS NULL AND old.ended_at IS NOT NULL
          AND cur.atm_id = old.atm_id AND cur.ended_at IS NULL AND cur.id > old.id
-         AND cur.status = ANY($1::text[])
+         AND cur.status = ANY($1::text[]) AND cur.planned_id IS NULL
        RETURNING cur.id AS cur_id, old.alerted_at
      )
      UPDATE atm_status_history h SET alerted_at = moved.alerted_at
@@ -120,7 +121,7 @@ async function sendOverdue(send: SendMail) {
     const { rows } = await tx.query<AlertRow>(
       `${select()}
        WHERE h.ended_at IS NULL AND h.alerted_at IS NULL AND a.retired_at IS NULL
-         AND h.status = ANY($1::text[])
+         AND h.status = ANY($1::text[]) AND h.planned_id IS NULL
          AND cardinality(b.alert_emails) > 0
          AND COALESCE(h.started_at, h.recorded_at) <= now() - b.alert_after_minutes * interval '1 minute'
        ORDER BY b.id, since
@@ -193,7 +194,7 @@ export async function runAlerts(send: SendMail) {
   return { alerted, restored };
 }
 
-/** Runs `runAlerts` every ALERT_CHECK_SEC, never two at once. Returns a stop function. */
+/** Runs `runAlerts` and the weekly summaries every ALERT_CHECK_SEC, never two at once. Returns a stop function. */
 export function startAlerts(send: SendMail, log: (message: string, error?: unknown) => void) {
   let running = false;
   const tick = async () => {
@@ -202,6 +203,8 @@ export function startAlerts(send: SendMail, log: (message: string, error?: unkno
     try {
       const { alerted, restored } = await runAlerts(send);
       if (alerted || restored) log(`Alerts sent: ${alerted} out of action, ${restored} working again`);
+      const weekly = await runWeeklySummaries(send, log);
+      if (weekly.sent) log(`Weekly summaries sent: ${weekly.sent}`);
     } catch (error) {
       log('Sending alerts failed; trying again next run', error);
     } finally {

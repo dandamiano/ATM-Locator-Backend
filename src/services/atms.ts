@@ -197,6 +197,49 @@ export async function getAtmQrMeta(bankId: string, atmId: string) {
   return rows[0];
 }
 
+export const MAX_BULK_ATMS = 200;
+
+/**
+ * Gives many ATMs one status at once. Each ATM that changes is logged as its own change, as if it
+ * were edited on its own; ATMs that already have the status are left alone.
+ */
+export async function setStatuses(
+  bankId: string,
+  actorUserId: string,
+  atmIds: string[],
+  status: string,
+) {
+  return withTransaction(async (tx) => {
+    const { rows } = await tx.query<{ id: string; status: string }>(
+      `SELECT id, status FROM atms
+       WHERE bank_id = $1 AND id = ANY($2::uuid[]) AND retired_at IS NULL
+       FOR UPDATE`,
+      [bankId, atmIds],
+    );
+    if (rows.length !== new Set(atmIds).size) {
+      throw new AppError('not_found', 'Some of these ATMs were not found. Reload and try again.');
+    }
+    const changing = rows.filter((row) => row.status !== status);
+    if (changing.length > 0) {
+      await tx.query(
+        `UPDATE atms SET status = $2, updated_at = now() WHERE id = ANY($1::uuid[])`,
+        [changing.map((row) => row.id), status],
+      );
+    }
+    for (const row of changing) {
+      await writeAudit(tx, {
+        actorUserId,
+        bankId,
+        action: 'atm.updated',
+        entityType: 'atm',
+        entityId: row.id,
+        meta: { changes: { status: { from: row.status, to: status } }, bulk: true },
+      });
+    }
+    return { updated: changing.length, unchanged: rows.length - changing.length };
+  });
+}
+
 export const MAX_IMPORT_ROWS = 1000;
 
 export type ImportAtm = {

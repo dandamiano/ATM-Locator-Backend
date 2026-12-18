@@ -15,6 +15,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { hashSecret } from '../auth/crypto.js';
+import { config } from '../config.js';
 import { recomputeWait } from '../wait/engine.js';
 import { pool, withTransaction } from './pool.js';
 
@@ -220,6 +221,14 @@ async function main() {
     );
   }
   for (const id of atmIds) await recomputeWait(pool, id);
+
+  // One window of planned maintenance tomorrow morning, to show on the dashboard.
+  await pool.query(
+    `INSERT INTO atm_maintenance (atm_id, bank_id, starts_at, ends_at, note)
+     SELECT $1, $2, d + interval '8 hours', d + interval '11 hours', 'New card reader'
+     FROM (SELECT (date_trunc('day', now() AT TIME ZONE $3) + interval '1 day') AT TIME ZONE $3 AS d) t`,
+    [atmIds[1], bankId, config.reportTimeZone],
+  );
 
   console.log(`Demo bank "${args.name}" (${slug}) is ready: ${atmIds.length} ATMs, ${reports.length} queue reports.`);
   console.log('Sign in to the back office with:');

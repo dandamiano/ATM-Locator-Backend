@@ -29,7 +29,7 @@ const CAUSES: Record<string, { name: string; color: string }> = {
   temporarily_unavailable: { name: 'Temporarily unavailable', color: '#7b2fa8' },
 };
 
-function duration(seconds: number | null): string {
+export function duration(seconds: number | null): string {
   if (seconds == null) return '-';
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes} min`;
@@ -292,6 +292,9 @@ export async function monthlyReportPdf(bankId: string, month: string): Promise<B
     `Made by ATM Locator on ${generated}. Times are ${config.reportTimeZone} time.`,
     data.recordedSince && data.recordedSince > `${month}-01`
       ? `Status history is recorded from ${data.recordedSince.slice(0, 10)}, so earlier days have no figures.`
+      : null,
+    data.plannedMaintenanceSeconds > 0
+      ? `Planned maintenance (${duration(data.plannedMaintenanceSeconds)}) is not counted as downtime.`
       : null,
   ].filter(Boolean);
   doc

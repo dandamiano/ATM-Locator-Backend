@@ -2,11 +2,15 @@
  * @module reports/dashboard
  * @layer service
  * @description History and queue figures for a bank's dashboard and monthly report, for a period
- * of the last N days or one calendar month. Days and hours are local time.
+ * of the last N days, one week or one calendar month. Days and hours are local time.
+ *
+ * Planned maintenance (status rows with a planned_id) counts neither as downtime nor in
+ * availability: the bank told its customers in advance.
  */
 
 import { config } from '../config.js';
 import { pool } from '../db/pool.js';
+import { listUpcoming } from '../maintenance/service.js';
 
 /** Statuses in which customers cannot withdraw cash. */
 export const OUT_OF_ACTION = [
@@ -26,8 +30,11 @@ const MIN_OUTAGE_SEC = 60;
 const percent = (part: number, whole: number) =>
   whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
 
-/** The last `days` local days until now, or one calendar month ("2026-11"). */
-export type Period = { days: number } | { month: string };
+/**
+ * The last `days` local days until now, one calendar month ("2026-11"), or the seven days from a
+ * Monday ("2026-12-07").
+ */
+export type Period = { days: number } | { month: string } | { week: string };
 
 /**
  * The moments a period starts and ends (now, for one still running), and the period to compare
@@ -45,7 +52,15 @@ async function windowOf(period: Period): Promise<Window> {
     previous_ends: Date;
     days: number;
   }>(
-    'days' in period
+    'week' in period
+      ? `WITH p AS (
+           SELECT $2::date::timestamp AT TIME ZONE $1 AS starts,
+                  LEAST(($2::date + 7)::timestamp AT TIME ZONE $1, now()) AS ends,
+                  ($2::date - 7)::timestamp AT TIME ZONE $1 AS previous_starts,
+                  $2::date::timestamp AT TIME ZONE $1 AS previous_ends
+         )
+         SELECT *, 7 AS days FROM p`
+      : 'days' in period
       ? `WITH p AS (
            SELECT (date_trunc('day', now() AT TIME ZONE $1) - ($2::int - 1) * interval '1 day')
                     AT TIME ZONE $1 AS starts,
@@ -67,7 +82,7 @@ async function windowOf(period: Period): Promise<Window> {
                 (date_trunc('day', (ends - interval '1 microsecond') AT TIME ZONE $1)::date
                   - (starts AT TIME ZONE $1)::date + 1) AS days
          FROM p`,
-    [tz, 'days' in period ? period.days : period.month],
+    [tz, 'days' in period ? period.days : 'week' in period ? period.week : period.month],
   );
   const row = rows[0]!;
   return {
@@ -90,8 +105,8 @@ const OVERLAPS = `h.recorded_at < $3 AND COALESCE(h.ended_at, now()) > $2`;
  */
 const outagesOf = (statuses: string) => `
   numbered AS (
-    SELECT h.*, h.status = ANY(${statuses}::text[]) AS down,
-           COUNT(*) FILTER (WHERE h.status <> ALL(${statuses}::text[]))
+    SELECT h.*, h.status = ANY(${statuses}::text[]) AND h.planned_id IS NULL AS down,
+           COUNT(*) FILTER (WHERE h.status <> ALL(${statuses}::text[]) OR h.planned_id IS NOT NULL)
              OVER (PARTITION BY h.atm_id ORDER BY h.id) AS outage,
            LEAD(h.status) OVER (PARTITION BY h.atm_id ORDER BY h.id) AS next_status
     FROM atm_status_history h
@@ -128,6 +143,7 @@ async function dailyAvailability(bankId: string, w: Window) {
        FROM days
        LEFT JOIN atm_status_history h
          ON h.bank_id = $1
+        AND h.planned_id IS NULL
         AND h.recorded_at < days.ends
         AND COALESCE(h.ended_at, now()) > days.starts
      )
@@ -187,9 +203,11 @@ async function previousPeriod(bankId: string, w: Window) {
             COALESCE((SELECT MIN(recorded_at) FROM atm_status_history WHERE bank_id = $1)
               <= $2, false) AS covered,
             (SELECT SUM(${OVERLAP}) FILTER (WHERE h.status = 'operational')
-             FROM atm_status_history h WHERE h.bank_id = $1 AND ${OVERLAPS}) AS up,
+             FROM atm_status_history h
+             WHERE h.bank_id = $1 AND h.planned_id IS NULL AND ${OVERLAPS}) AS up,
             (SELECT SUM(${OVERLAP})
-             FROM atm_status_history h WHERE h.bank_id = $1 AND ${OVERLAPS}) AS total,
+             FROM atm_status_history h
+             WHERE h.bank_id = $1 AND h.planned_id IS NULL AND ${OVERLAPS}) AS total,
             (SELECT COUNT(*)::int
              FROM queue_observations o
              JOIN atms a ON a.id = o.atm_id AND a.retired_at IS NULL
@@ -210,7 +228,7 @@ async function downtimeByStatus(bankId: string, w: Window) {
     `SELECT h.status, SUM(${OVERLAP}) AS seconds
      FROM atm_status_history h
      JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
-     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND ${OVERLAPS}
+     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND h.planned_id IS NULL AND ${OVERLAPS}
      GROUP BY h.status
      ORDER BY seconds DESC`,
     [bankId, w.starts, w.ends, OUT_OF_ACTION],
@@ -223,7 +241,7 @@ async function mostDowntime(bankId: string, w: Window) {
     `SELECT a.id, a.name, SUM(${OVERLAP}) AS seconds
      FROM atm_status_history h
      JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
-     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND ${OVERLAPS}
+     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND h.planned_id IS NULL AND ${OVERLAPS}
      GROUP BY a.id
      ORDER BY seconds DESC, a.name
      LIMIT ${TOP}`,
@@ -234,6 +252,18 @@ async function mostDowntime(bankId: string, w: Window) {
     name: row.name,
     downSeconds: Math.round(row.seconds),
   }));
+}
+
+/** Planned maintenance in the period, which is left out of the other figures. */
+async function plannedSeconds(bankId: string, w: Window) {
+  const { rows } = await pool.query<{ seconds: number | null }>(
+    `SELECT SUM(${OVERLAP}) AS seconds
+     FROM atm_status_history h
+     JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
+     WHERE h.bank_id = $1 AND h.planned_id IS NOT NULL AND ${OVERLAPS}`,
+    [bankId, w.starts, w.ends],
+  );
+  return Math.round(rows[0]!.seconds ?? 0);
 }
 
 async function busyHours(bankId: string, w: Window) {
@@ -284,8 +314,20 @@ async function recordedSince(bankId: string) {
 
 export async function bankDashboard(bankId: string, period: Period) {
   const w = await windowOf(period);
-  const [since, daily, outages, repaired, downtime, hours, busiest, previous, repairedBefore, causes] =
-    await Promise.all([
+  const [
+    since,
+    daily,
+    outages,
+    repaired,
+    downtime,
+    hours,
+    busiest,
+    previous,
+    repairedBefore,
+    causes,
+    planned,
+    maintenance,
+  ] = await Promise.all([
       recordedSince(bankId),
       dailyAvailability(bankId, w),
       currentOutages(bankId),
@@ -296,6 +338,8 @@ export async function bankDashboard(bankId: string, period: Period) {
       previousPeriod(bankId, w),
       repairs(bankId, w.previousStarts, w.previousEnds),
       downtimeByStatus(bankId, w),
+      plannedSeconds(bankId, w),
+      listUpcoming(bankId),
     ]);
   return {
     days: w.days,
@@ -305,6 +349,9 @@ export async function bankDashboard(bankId: string, period: Period) {
     repairs: repaired,
     mostDowntime: downtime,
     downtimeByStatus: causes,
+    plannedMaintenanceSeconds: planned,
+    // Running now, or starting within a week.
+    plannedMaintenance: maintenance,
     busyHours: hours,
     busiestAtms: busiest,
     previous: { ...previous, repairs: repairedBefore },

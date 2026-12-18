@@ -6,7 +6,7 @@ import { requireJwt, requireRoles } from '../auth/guards.js';
 import { config } from '../config.js';
 import { diffFields } from '../audit/diff.js';
 import { writeAudit } from '../audit/log.js';
-import { loadEntityNames } from '../audit/names.js';
+import { AuditQuery, listAudit } from '../audit/list.js';
 import { errorRateLastHour } from '../http/error-rate.js';
 import { addBankAdmin, createBank, logoUrl } from '../services/banks.js';
 import { MIN_PASSWORD_LENGTH } from '../services/users.js';
@@ -200,84 +200,7 @@ export async function platformRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get('/platform/audit', { preHandler: adminOnly }, async (req) => {
-    const q = z
-      .object({
-        bankId: z.string().uuid().optional(),
-        action: z.string().max(100).optional(),
-        actor: z.string().trim().max(200).optional(),
-        from: z.string().datetime().optional(),
-        to: z.string().datetime().optional(),
-        page: z.coerce.number().int().min(1).default(1),
-        pageSize: z.coerce.number().int().min(1).max(100).default(50),
-      })
-      .parse(req.query);
-
-    const params: unknown[] = [];
-    const where: string[] = ['1=1'];
-    if (q.bankId) {
-      params.push(q.bankId);
-      where.push(`bank_id = $${params.length}`);
-    }
-    if (q.action) {
-      params.push(q.action);
-      where.push(`action = $${params.length}`);
-    }
-    if (q.actor) {
-      // Typed by a person, so % and _ are ordinary characters.
-      params.push(`%${q.actor.replace(/[\\%_]/g, '\\$&')}%`);
-      where.push(
-        `actor_user_id IN (
-           SELECT id FROM users
-           WHERE display_name ILIKE $${params.length} OR email::text ILIKE $${params.length}
-         )`,
-      );
-    }
-    if (q.from) {
-      params.push(q.from);
-      where.push(`at >= $${params.length}`);
-    }
-    if (q.to) {
-      params.push(q.to);
-      where.push(`at <= $${params.length}`);
-    }
-    const whereSql = where.join(' AND ');
-    const count = await pool.query<{ c: string }>(
-      `SELECT COUNT(*)::text AS c FROM audit_events WHERE ${whereSql}`,
-      params,
-    );
-    const total = Number(count.rows[0]?.c ?? 0);
-    params.push(q.pageSize, (q.page - 1) * q.pageSize);
-    const { rows } = await pool.query(
-      `SELECT id, at, actor_user_id, bank_id, action, entity_type, entity_id, meta_json
-       FROM audit_events
-       WHERE ${whereSql}
-       ORDER BY at DESC, id
-       LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params,
-    );
-
-    const names = await loadEntityNames(
-      pool,
-      rows.flatMap((r) => [r.actor_user_id, r.entity_id]),
-    );
-
-    return {
-      items: rows.map((r) => ({
-        id: r.id,
-        at: r.at.toISOString(),
-        actorUserId: r.actor_user_id,
-        actorName: names.get(r.actor_user_id) ?? null,
-        entityName: names.get(r.entity_id) ?? null,
-        bankId: r.bank_id,
-        action: r.action,
-        entityType: r.entity_type,
-        entityId: r.entity_id,
-        meta: r.meta_json,
-      })),
-      page: q.page,
-      pageSize: q.pageSize,
-      total,
-    };
-  });
+  app.get('/platform/audit', { preHandler: adminOnly }, async (req) =>
+    listAudit(AuditQuery.extend({ bankId: z.string().uuid().optional() }).parse(req.query)),
+  );
 }

@@ -23,8 +23,27 @@ import { requireBankId } from '../tenancy/assert.js';
 import * as bankService from '../services/banks.js';
 import * as atmService from '../services/atms.js';
 import * as userService from '../services/users.js';
+import * as maintenance from '../maintenance/service.js';
+import { AuditQuery, listAudit } from '../audit/list.js';
 
 const LOGO_EXTENSIONS = ['png', 'svg'];
+
+const STATUSES = [
+  'operational',
+  'out_of_cash',
+  'out_of_service',
+  'maintenance',
+  'temporarily_unavailable',
+] as const;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The ATM in the path; a malformed ID is a missing ATM, not a server error. */
+function atmIdOf(params: unknown) {
+  const { atmId } = params as { atmId: string };
+  if (!UUID.test(atmId)) throw new AppError('not_found', 'ATM not found');
+  return atmId;
+}
 
 const text = (max: number, what: string) =>
   z.string().trim().min(1, `${what} is missing`).max(max, `${what} is too long`);
@@ -43,10 +62,7 @@ const ImportAtm = z.object({
   lng: z.number({ error: 'Longitude must be a number' }).min(-180, 'Longitude must be -180 to 180').max(180, 'Longitude must be -180 to 180'),
   hours: z.string().trim().max(120).optional(),
   status: z
-    .enum(
-      ['operational', 'out_of_cash', 'out_of_service', 'maintenance', 'temporarily_unavailable'],
-      { error: 'Unknown status' },
-    )
+    .enum(STATUSES, { error: 'Unknown status' })
     .default('operational'),
   activeLanes: z
     .number({ error: 'Lanes must be a whole number' })
@@ -86,6 +102,7 @@ export async function bankRoutes(app: FastifyInstance) {
                 .refine((value) =>
                   (bankService.ALERT_AFTER_MINUTES as readonly number[]).includes(value),
                 ),
+              weeklySummary: z.boolean().optional(),
             })
             .optional(),
         })
@@ -296,6 +313,95 @@ export async function bankRoutes(app: FastifyInstance) {
         body.data.dryRun,
       );
     },
+  );
+
+  // One status for many ATMs, e.g. all ATMs of a town during a power cut.
+  app.post(
+    '/bank/atms/status',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req) => {
+      const body = z
+        .object({
+          atmIds: z.array(z.string().uuid()).min(1).max(atmService.MAX_BULK_ATMS),
+          status: z.enum(STATUSES),
+        })
+        .safeParse(req.body);
+      if (!body.success) {
+        throw new AppError('validation_error', 'Choose up to 200 ATMs and a known status', {
+          issues: body.error.issues,
+        });
+      }
+      return atmService.setStatuses(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        body.data.atmIds,
+        body.data.status,
+      );
+    },
+  );
+
+  app.get(
+    '/bank/maintenance',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req) => ({ items: await maintenance.listUpcoming(requireBankId(req.authUser!), 30) }),
+  );
+
+  app.get(
+    '/bank/atms/:atmId/maintenance',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req) => {
+      const atmId = atmIdOf(req.params);
+      return { items: await maintenance.listForAtm(requireBankId(req.authUser!), atmId) };
+    },
+  );
+
+  app.post(
+    '/bank/atms/:atmId/maintenance',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req, reply) => {
+      const atmId = atmIdOf(req.params);
+      const body = z
+        .object({
+          startsAt: z.string().datetime({ offset: true }),
+          endsAt: z.string().datetime({ offset: true }),
+          note: z.string().trim().max(200).optional(),
+        })
+        .safeParse(req.body);
+      if (!body.success) {
+        throw new AppError('validation_error', 'Give a start and an end', {
+          issues: body.error.issues,
+        });
+      }
+      const window = await maintenance.planWindow(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        atmId,
+        body.data,
+      );
+      reply.code(201);
+      return window;
+    },
+  );
+
+  app.delete(
+    '/bank/atms/:atmId/maintenance/:id',
+    { preHandler: [...bankAuth, requireRoles('bank_admin', 'bank_operator')] },
+    async (req, reply) => {
+      const atmId = atmIdOf(req.params);
+      const { id } = req.params as { id: string };
+      if (!/^\d{1,18}$/.test(id)) throw new AppError('not_found', 'Maintenance not found');
+      await maintenance.stopWindow(requireBankId(req.authUser!), req.authUser!.id, atmId, id);
+      reply.code(204);
+      return null;
+    },
+  );
+
+  // The bank's own audit log: who changed what at this bank.
+  app.get(
+    '/bank/audit',
+    { preHandler: [...bankAuth, requireRoles('bank_admin')] },
+    async (req) =>
+      listAudit({ ...AuditQuery.parse(req.query), bankId: requireBankId(req.authUser!) }),
   );
 
   app.get(

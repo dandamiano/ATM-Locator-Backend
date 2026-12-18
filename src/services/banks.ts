@@ -29,8 +29,10 @@ export async function getProfile(bankId: string) {
     brand_color: string | null;
     alert_emails: string[];
     alert_after_minutes: number;
+    weekly_summary: boolean;
   }>(
-    `SELECT id, name, slug, status, logo_object_key, brand_color, alert_emails, alert_after_minutes
+    `SELECT id, name, slug, status, logo_object_key, brand_color, alert_emails, alert_after_minutes,
+            weekly_summary
      FROM banks WHERE id = $1`,
     [bankId],
   );
@@ -46,6 +48,8 @@ export async function getProfile(bankId: string) {
     alerts: {
       emails: b.alert_emails,
       afterMinutes: b.alert_after_minutes,
+      /** A summary of the past week every Monday morning, to the same addresses. */
+      weeklySummary: b.weekly_summary,
       /** False while the server has no mail server (SMTP_URL): then no alert goes out. */
       mailReady: Boolean(config.smtpUrl),
     },
@@ -59,7 +63,7 @@ export const MAX_ALERT_EMAILS = 10;
 export type ProfilePatch = {
   name?: string;
   brandColor?: string | null;
-  alerts?: { emails: string[]; afterMinutes: number };
+  alerts?: { emails: string[]; afterMinutes: number; weeklySummary?: boolean };
 };
 
 /** `brandColor: null` goes back to the standard colour. */
@@ -80,18 +84,32 @@ export async function patchProfile(
         : (patch.brandColor?.toLowerCase() ?? null),
     alertEmails: emails,
     alertAfterMinutes: patch.alerts?.afterMinutes ?? before.alerts.afterMinutes,
+    weeklySummary: patch.alerts?.weeklySummary ?? before.alerts.weeklySummary,
   };
   const changes = diffFields(
-    { ...before, alertEmails: before.alerts.emails, alertAfterMinutes: before.alerts.afterMinutes },
+    {
+      ...before,
+      alertEmails: before.alerts.emails,
+      alertAfterMinutes: before.alerts.afterMinutes,
+      weeklySummary: before.alerts.weeklySummary,
+    },
     after,
-    ['name', 'brandColor', 'alertEmails', 'alertAfterMinutes'],
+    ['name', 'brandColor', 'alertEmails', 'alertAfterMinutes', 'weeklySummary'],
   );
   if (Object.keys(changes).length > 0) {
     await withTransaction(async (tx) => {
       await tx.query(
-        `UPDATE banks SET name = $1, brand_color = $2, alert_emails = $3, alert_after_minutes = $4
-         WHERE id = $5`,
-        [after.name, after.brandColor, after.alertEmails, after.alertAfterMinutes, bankId],
+        `UPDATE banks SET name = $1, brand_color = $2, alert_emails = $3, alert_after_minutes = $4,
+                          weekly_summary = $5
+         WHERE id = $6`,
+        [
+          after.name,
+          after.brandColor,
+          after.alertEmails,
+          after.alertAfterMinutes,
+          after.weeklySummary,
+          bankId,
+        ],
       );
       await writeAudit(tx, {
         actorUserId,

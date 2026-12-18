@@ -832,6 +832,222 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /bank/atms/status:
+    post:
+      tags: [Bank]
+      summary: Give many ATMs one status
+      description: >-
+        Requires `bank_admin` or `bank_operator`. ATMs that already have the status are left alone;
+        each change is logged as `atm.updated` with `meta.bulk = true`. If any ATM is not the
+        bank's, nothing changes (404).
+      operationId: bankSetAtmStatuses
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [atmIds, status]
+              properties:
+                atmIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    format: uuid
+                status:
+                  type: string
+                  enum: [operational, out_of_cash, out_of_service, maintenance, temporarily_unavailable]
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unchanged]
+                properties:
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /bank/maintenance:
+    get:
+      tags: [Bank]
+      summary: Planned maintenance of the bank
+      description: Windows running now or starting within 30 days. Requires `bank_admin` or `bank_operator`.
+      operationId: bankListMaintenance
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Windows, soonest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindowList'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /bank/atms/{atmId}/maintenance:
+    parameters:
+      - name: atmId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Bank]
+      summary: An ATM's planned maintenance
+      description: Windows still to come or running, and those of the last 30 days, newest first.
+      operationId: bankListAtmMaintenance
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Windows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindowList'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Bank]
+      summary: Plan maintenance
+      description: >-
+        Requires `bank_admin` or `bank_operator`. When the window starts, the ATM is put under
+        maintenance; when it ends, it gets its earlier status back, unless someone changed the
+        status in between. Planned time sends no alert and counts neither as downtime nor in
+        availability. A window starts at most 10 minutes in the past and 90 days ahead, lasts at
+        most 7 days and may not overlap another of the same ATM (409).
+      operationId: bankPlanMaintenance
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startsAt, endsAt]
+              properties:
+                startsAt:
+                  type: string
+                  format: date-time
+                endsAt:
+                  type: string
+                  format: date-time
+                note:
+                  type: string
+                  maxLength: 200
+      responses:
+        '201':
+          description: Planned (or, for a window that starts now, already running)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceWindow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The ATM already has maintenance planned in that time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /bank/atms/{atmId}/maintenance/{id}:
+    delete:
+      tags: [Bank]
+      summary: Cancel planned maintenance, or end it now
+      operationId: bankStopMaintenance
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: atmId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Cancelled, or ended with the earlier status given back
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /bank/audit:
+    get:
+      tags: [Bank]
+      summary: The bank's own audit log
+      description: >-
+        Requires `bank_admin`. The same as `/platform/audit`, for this bank's events only.
+      operationId: bankListAudit
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: action
+          in: query
+          schema:
+            type: string
+            maxLength: 100
+        - name: actor
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: Audit page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPageResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /bank/atms/{atmId}:
     parameters:
       - $ref: '#/components/parameters/AtmId'
@@ -1832,6 +2048,55 @@ components:
           type: boolean
           readOnly: true
           description: False while the server has no mail server set up; then no alert goes out.
+        weeklySummary:
+          type: boolean
+          description: A summary of the past week every Monday morning, to the same addresses.
+
+    MaintenanceWindow:
+      type: object
+      required: [id, atmId, atmName, siteCode, startsAt, endsAt, note, state, createdAt]
+      properties:
+        id:
+          type: string
+        atmId:
+          type: string
+          format: uuid
+        atmName:
+          type: string
+        siteCode:
+          type: string
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it was cancelled or ended
+        note:
+          type: string
+        state:
+          type: string
+          enum: [planned, in_progress, done, cancelled, skipped]
+          description: '`skipped`: missed while the server was down, or the ATM was retired'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          nullable: true
+
+    MaintenanceWindowList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MaintenanceWindow'
 
     AtmImportRow:
       type: object
@@ -2593,6 +2858,14 @@ components:
                 enum: [out_of_service, out_of_cash, temporarily_unavailable, maintenance]
               seconds:
                 type: integer
+        plannedMaintenanceSeconds:
+          type: integer
+          description: Planned maintenance in the period, which the other figures leave out
+        plannedMaintenance:
+          type: array
+          description: Windows running now or starting within a week
+          items:
+            $ref: '#/components/schemas/MaintenanceWindow'
         previous:
           type: object
           description: The same stretch of time `days` days earlier (today until now is compared with yesterday until the same hour)
