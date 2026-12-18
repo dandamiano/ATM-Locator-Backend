@@ -19,6 +19,7 @@ export type BankAtmRow = {
   region: string;
   district: string;
   town: string;
+  directions_hint: string | null;
   lat: number;
   lng: number;
   hours_json: unknown;
@@ -40,7 +41,7 @@ export type BankAtmRow = {
 
 /** Shared SELECT for bank ATM views (includes wait snapshot join). */
 export const BANK_ATM_SELECT = `
-  SELECT a.id, a.site_code, a.name, a.region, a.district, a.town,
+  SELECT a.id, a.site_code, a.name, a.region, a.district, a.town, a.directions_hint,
          a.lat, a.lng, a.hours_json, a.status, a.active_lanes, a.retired_at,
          w.q AS wait_q, w.t_seconds AS wait_t, w.w_minutes AS wait_w,
          w.congestion AS wait_congestion, w.source AS wait_source,
@@ -63,7 +64,7 @@ export const BANK_ATM_SELECT = `
 /** Shared column list for public ATM list/detail (joins bank + wait). */
 export const PUBLIC_ATM_SELECT_COLS = `
   a.id, a.name, b.name AS bank_name, b.logo_object_key,
-  a.region, a.district, a.town, a.lat, a.lng, a.hours_json, a.status,
+  a.region, a.district, a.town, a.directions_hint, a.lat, a.lng, a.hours_json, a.status,
   COALESCE((
     SELECT array_agg(s.service_code ORDER BY s.service_code)
     FROM atm_services s WHERE s.atm_id = a.id AND s.available = true
@@ -147,6 +148,8 @@ export function toBankAtmDto(row: BankAtmRow) {
     region: row.region,
     district: row.district,
     town: row.town,
+    /** How to find it on the spot, e.g. "Inside Shoprite, next to the entrance". */
+    directionsHint: row.directions_hint,
     lat: row.lat,
     lng: row.lng,
     hours: hoursSummary(row.hours_json),
@@ -180,6 +183,7 @@ export async function insertAtm(
     region: string;
     district: string;
     town: string;
+    directionsHint?: string;
     lat: number;
     lng: number;
     status: string;
@@ -192,8 +196,9 @@ export async function insertAtm(
   const id = randomUUID();
   await db.query(
     `INSERT INTO atms (
-       id, bank_id, site_code, name, region, district, town, lat, lng, status, hours_json, active_lanes
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+       id, bank_id, site_code, name, region, district, town, lat, lng, status, hours_json, active_lanes,
+       directions_hint
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [
       id,
       input.bankId,
@@ -207,6 +212,7 @@ export async function insertAtm(
       input.status,
       input.hours ? JSON.stringify({ summary: input.hours }) : null,
       input.activeLanes,
+      input.directionsHint || null,
     ],
   );
   if (input.services) await replaceServices(db, id, input.services);

@@ -67,6 +67,7 @@ export async function createAtm(
     region: string;
     district: string;
     town: string;
+    directionsHint?: string;
     lat: number;
     lng: number;
     hours?: string;
@@ -101,6 +102,8 @@ export async function patchAtm(input: {
     region?: string;
     district?: string;
     town?: string;
+    /** An empty text removes the hint. */
+    directionsHint?: string;
     lat?: number;
     lng?: number;
     hours?: string;
@@ -116,7 +119,16 @@ export async function patchAtm(input: {
   if (!existing) throw new AppError('not_found', 'ATM not found');
 
   if (input.role === 'bank_operator') {
-    const forbidden = ['name', 'region', 'district', 'town', 'lat', 'lng', 'hours'] as const;
+    const forbidden = [
+      'name',
+      'region',
+      'district',
+      'town',
+      'directionsHint',
+      'lat',
+      'lng',
+      'hours',
+    ] as const;
     for (const k of forbidden) {
       if (input.body[k] !== undefined) {
         throw new AppError('forbidden', 'Operator cannot edit ATM master data');
@@ -136,6 +148,7 @@ export async function patchAtm(input: {
     if (b.region != null) push('region', b.region);
     if (b.district != null) push('district', b.district);
     if (b.town != null) push('town', b.town);
+    if (b.directionsHint != null) push('directions_hint', b.directionsHint.trim() || null);
     if (b.lat != null) push('lat', b.lat);
     if (b.lng != null) push('lng', b.lng);
     if (b.hours != null) push('hours_json', JSON.stringify({ summary: b.hours }));
@@ -269,6 +282,7 @@ export type ImportAtm = {
   region: string;
   district: string;
   town: string;
+  directionsHint?: string;
   lat: number;
   lng: number;
   hours?: string;

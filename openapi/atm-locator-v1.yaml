@@ -2002,6 +2002,7 @@ components:
         directionsHint:
           type: string
           nullable: true
+          description: How to find the ATM on the spot, e.g. "Inside Shoprite, next to the entrance". Written by the bank.
         plannedMaintenance:
           type: object
           nullable: true
@@ -2572,6 +2573,10 @@ components:
           type: string
         town:
           type: string
+        directionsHint:
+          type: string
+          nullable: true
+          description: How to find the ATM on the spot. Shown in the public app.
         lat:
           type: number
         lng:
@@ -2619,6 +2624,9 @@ components:
           type: string
         town:
           type: string
+        directionsHint:
+          type: string
+          maxLength: 160
         lat:
           type: number
         lng:
@@ -2650,6 +2658,10 @@ components:
           type: string
         town:
           type: string
+        directionsHint:
+          type: string
+          maxLength: 160
+          description: An empty text removes the hint.
         lat:
           type: number
         lng:

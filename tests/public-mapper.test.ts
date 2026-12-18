@@ -69,6 +69,34 @@ describe('PublicAtmDto allow-list', () => {
   });
 });
 
+describe('directions hint', () => {
+  const row = {
+    id: 'a1111111-1111-4111-8111-111111111101',
+    name: 'Test',
+    bank_name: 'NBM',
+    logo_object_key: null,
+    region: 'Central',
+    district: 'Lilongwe',
+    town: 'Lilongwe',
+    lat: -13.9,
+    lng: 33.7,
+    hours_json: null,
+    status: 'operational',
+    services: [],
+    card_brands: [],
+  };
+
+  it('passes the bank\'s hint through', () => {
+    const dto = mapPublicAtm({ ...row, directions_hint: 'Inside Shoprite, by the entrance' });
+    expect(dto.directionsHint).toBe('Inside Shoprite, by the entrance');
+  });
+
+  it('is null when there is none', () => {
+    expect(mapPublicAtm(row).directionsHint).toBeNull();
+    expect(mapPublicAtm({ ...row, directions_hint: '' }).directionsHint).toBeNull();
+  });
+});
+
 describe('freshness bands', () => {
   it('marks fresh/aging/stale by age', () => {
     const now = new Date('2026-01-01T12:00:00Z');

@@ -40,6 +40,7 @@ export type PublicAtmRow = {
   region: string;
   district: string;
   town: string;
+  directions_hint?: string | null;
   lat: number;
   lng: number;
   hours_json: unknown;
@@ -120,6 +121,7 @@ export function mapPublicAtm(
     status: row.status,
     services: row.services ?? [],
     cardBrands: row.card_brands ?? [],
+    directionsHint: row.directions_hint || null,
     plannedMaintenance: row.planned_maintenance ?? null,
   };
 
