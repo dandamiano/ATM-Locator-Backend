@@ -40,6 +40,8 @@ export async function buildApp() {
     origin: corsOrigin,
     // The plugin's default leaves out PUT, PATCH and DELETE.
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    // So the sign-in page can count down a lockout to the second.
+    exposedHeaders: ['Retry-After'],
   });
   await app.register(multipart, { limits: { fileSize: 2 * 1024 * 1024 } });
   await app.register(fastifyStatic, {
