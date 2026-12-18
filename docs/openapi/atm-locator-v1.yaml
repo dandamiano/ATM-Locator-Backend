@@ -638,10 +638,10 @@ paths:
       parameters:
         - name: days
           in: query
-          description: Length of the period, which ends today
+          description: Days in the period, which ends now; 1 is today since midnight
           schema:
             type: integer
-            enum: [7, 30, 90]
+            enum: [1, 3, 7, 30, 90]
             default: 7
       responses:
         '200':
@@ -2118,7 +2118,7 @@ components:
                 type: integer
         previous:
           type: object
-          description: The period of the same length just before, to compare with
+          description: The same stretch of time `days` days earlier (today until now is compared with yesterday until the same hour)
           properties:
             from:
               type: string

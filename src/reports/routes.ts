@@ -60,8 +60,11 @@ export async function reportRoutes(app: FastifyInstance) {
   ];
 
   app.get('/bank/reports/dashboard', { preHandler: bankAuth }, async (req) => {
-    const q = z.object({ days: z.enum(['7', '30', '90']).default('7') }).safeParse(req.query);
-    if (!q.success) throw new AppError('validation_error', 'days must be 7, 30 or 90');
+    // 1 is today since midnight, local time.
+    const q = z
+      .object({ days: z.enum(['1', '3', '7', '30', '90']).default('7') })
+      .safeParse(req.query);
+    if (!q.success) throw new AppError('validation_error', 'days must be 1, 3, 7, 30 or 90');
     return bankDashboard(req.authUser!.bankId!, Number(q.data.days));
   });
 

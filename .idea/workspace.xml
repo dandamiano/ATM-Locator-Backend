@@ -4,70 +4,88 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="e32ee60d-c43f-44cf-8a30-e7b3e6fc4473" name="Changes" comment="Server setup">
-      <change afterPath="$PROJECT_DIR$/.env.example" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.gitignore" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/ATM-Locator-Server.iml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/modules.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docker-compose.yml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docs/Server-Implementation-Guide.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docs/openapi/atm-locator-v1.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/migrations/001_init.sql" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/migrations/002_processed_client_events.sql" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/openapi/atm-locator-v1.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/package-lock.json" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/package.json" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/ARCHITECTURE.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/app.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/atms/helpers.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/audit/log.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/auth/crypto.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/auth/guards.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/auth/jwt.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/auth/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/banks/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/config.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/migrate.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/pool.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/queries/atms.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/queries/client-events.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/queries/queue.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/queries/users.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/db/seed.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/geo/haversine.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/http/comments.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/http/errors.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/http/request-id.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/index.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/integrations/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/platform/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/public/mapper.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/public/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/queue/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/ratelimit/public.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/reports/routes.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/services/atms.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/services/banks.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/services/queue.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/services/users.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/tenancy/assert.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/users/index.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/wait/engine.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/storage/logos/.gitkeep" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/tests/api.integration.test.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/tests/public-mapper.test.ts" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/tsconfig.json" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/vitest.config.ts" afterDir="false" />
+    <list default="true" id="e32ee60d-c43f-44cf-8a30-e7b3e6fc4473" name="Changes" comment="Increase analytics period">
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/docs/openapi/atm-locator-v1.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/docs/openapi/atm-locator-v1.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/openapi/atm-locator-v1.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/openapi/atm-locator-v1.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/reports/dashboard.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/reports/dashboard.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/reports/routes.ts" beforeDir="false" afterPath="$PROJECT_DIR$/src/reports/routes.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/back-office.integration.test.ts" beforeDir="false" afterPath="$PROJECT_DIR$/tests/back-office.integration.test.ts" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
     <option name="LAST_RESOLUTION" value="IGNORE" />
   </component>
+  <component name="DatabaseLocalColorSettings">
+    <colors>
+      <entry key="9996bdf7-2d3b-47c1-b0c3-641db8cbf8d1" value="" />
+    </colors>
+  </component>
   <component name="Git.Settings">
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="NextEditCompletionFeaturesState">
+    <decayedCancelled>
+      <entry key="MS100" value="1.0011211872271935" />
+      <entry key="MS500" value="1.6690869705196407" />
+      <entry key="S2" value="4.2205726388649545" />
+      <entry key="S5" value="5.644737231236798" />
+      <entry key="S10" value="6.2726216819124385" />
+      <entry key="S30" value="6.745455586717311" />
+      <entry key="S60" value="6.871150011913377" />
+      <entry key="M2" value="6.939577556324755" />
+      <entry key="M5" value="7.437396130051697" />
+      <entry key="M10" value="9.230785624150158" />
+      <entry key="M15" value="10.79773917220721" />
+      <entry key="M30" value="13.461879039762042" />
+      <entry key="H1" value="15.430110011664947" />
+      <entry key="H2" value="16.62943314822715" />
+      <entry key="H4" value="17.29185051064769" />
+      <entry key="D1" value="17.878667082497007" />
+      <entry key="W1" value="17.982583932312345" />
+    </decayedCancelled>
+    <decayedSelected>
+      <entry key="MS100" value="0.0" />
+      <entry key="MS500" value="0.0" />
+      <entry key="S2" value="0.0" />
+      <entry key="S5" value="0.0" />
+      <entry key="S10" value="0.0" />
+      <entry key="S30" value="0.0" />
+      <entry key="S60" value="0.0" />
+      <entry key="M2" value="0.0" />
+      <entry key="M5" value="0.0" />
+      <entry key="M10" value="0.0" />
+      <entry key="M15" value="0.0" />
+      <entry key="M30" value="0.0" />
+      <entry key="H1" value="0.0" />
+      <entry key="H2" value="0.0" />
+      <entry key="H4" value="0.0" />
+      <entry key="D1" value="0.0" />
+      <entry key="W1" value="0.0" />
+    </decayedSelected>
+    <decayedShown>
+      <entry key="MS100" value="0.01674946317387694" />
+      <entry key="MS500" value="1.0734890329924083" />
+      <entry key="S2" value="3.9970546726580856" />
+      <entry key="S5" value="5.545030361813022" />
+      <entry key="S10" value="6.22075370811549" />
+      <entry key="S30" value="6.727685204216103" />
+      <entry key="S60" value="6.862202429873284" />
+      <entry key="M2" value="6.935086283766713" />
+      <entry key="M5" value="7.4354987987165035" />
+      <entry key="M10" value="9.229617483681114" />
+      <entry key="M15" value="10.796822444143244" />
+      <entry key="M30" value="13.461297740901063" />
+      <entry key="H1" value="15.42977237484823" />
+      <entry key="H2" value="16.629249759393367" />
+      <entry key="H4" value="17.291754756166224" />
+      <entry key="D1" value="17.878650520631364" />
+      <entry key="W1" value="17.98258155103737" />
+    </decayedShown>
+  </component>
+  <component name="ProblemsViewState">
+    <option name="selectedTabId" value="SECURITY_PROBLEMS_TAB" />
   </component>
   <component name="ProjectColorInfo">{
   &quot;customColor&quot;: &quot;&quot;,
@@ -78,28 +96,65 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent"><![CDATA[{
-  "keyToString": {
-    "ModuleVcsDetector.initialDetectionPerformed": "true",
-    "RunOnceActivity.ShowReadmeOnStart": "true",
-    "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
-    "com.intellij.ml.llm.matterhorn.ej.ui.settings.DefaultModelSelectionForGA.v1": "true",
-    "git-widget-placeholder": "main",
-    "junie.onboarding.icon.badge.shown": "true",
-    "node.js.detected.package.eslint": "true",
-    "node.js.detected.package.tslint": "true",
-    "node.js.selected.package.eslint": "(autodetect)",
-    "node.js.selected.package.tslint": "(autodetect)",
-    "nodejs_package_manager_path": "npm",
-    "to.speed.mode.migration.done": "true",
-    "ts.external.directory.path": "C:\\Program Files\\JetBrains\\WebStorm 2025.2.4\\plugins\\javascript-plugin\\jsLanguageServicesImpl\\external",
-    "vue.rearranger.settings.migration": "true"
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;com.intellij.ml.llm.matterhorn.ej.ui.settings.DefaultModelSelectionForGA.v1&quot;: &quot;true&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;back-office-production&quot;,
+    &quot;ignore.virus.scanning.warn.message&quot;: &quot;true&quot;,
+    &quot;junie.onboarding.icon.badge.shown&quot;: &quot;true&quot;,
+    &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;npm.db:setup.executor&quot;: &quot;Run&quot;,
+    &quot;npm.dev.executor&quot;: &quot;Run&quot;,
+    &quot;npm.install.executor&quot;: &quot;Run&quot;,
+    &quot;npm.test.executor&quot;: &quot;Run&quot;,
+    &quot;settings.editor.selected.configurable&quot;: &quot;editor.preferences.tabs&quot;,
+    &quot;to.speed.mode.migration.done&quot;: &quot;true&quot;,
+    &quot;ts.external.directory.path&quot;: &quot;C:\\Users\\danda\\IdeaProjects\\ATM-Locator-Backend\\node_modules\\typescript\\lib&quot;,
+    &quot;vue.rearranger.settings.migration&quot;: &quot;true&quot;
   }
-}]]></component>
+}</component>
+  <component name="RunManager" selected="npm.db:setup">
+    <configuration name="db:setup" type="js.build_tools.npm" temporary="true" nameIsGenerated="true">
+      <package-json value="$PROJECT_DIR$/package.json" />
+      <command value="run" />
+      <scripts>
+        <script value="db:setup" />
+      </scripts>
+      <node-interpreter value="project" />
+      <envs />
+      <method v="2" />
+    </configuration>
+    <configuration name="dev" type="js.build_tools.npm" temporary="true" nameIsGenerated="true">
+      <package-json value="$PROJECT_DIR$/package.json" />
+      <command value="run" />
+      <scripts>
+        <script value="dev" />
+      </scripts>
+      <node-interpreter value="project" />
+      <envs />
+      <method v="2" />
+    </configuration>
+    <recent_temporary>
+      <list>
+        <item itemvalue="npm.dev" />
+        <item itemvalue="npm.db:setup" />
+      </list>
+    </recent_temporary>
+  </component>
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
-        <option value="bundled-js-predefined-d6986cc7102b-3aa1da707db6-JavaScript-WS-252.27397.92" />
+        <option value="bundled-jdk-30f59d01ecdd-20b81b3600b3-intellij.indexing.shared.core-IU-263.8311.190" />
       </set>
     </attachedChunks>
   </component>
@@ -120,6 +175,7 @@
   </component>
   <component name="VcsManagerConfiguration">
     <MESSAGE value="Server setup" />
-    <option name="LAST_COMMIT_MESSAGE" value="Server setup" />
+    <MESSAGE value="Add analytics" />
+    <option name="LAST_COMMIT_MESSAGE" value="Add analytics" />
   </component>
 </project>

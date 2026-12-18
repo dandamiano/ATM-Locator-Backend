@@ -403,6 +403,10 @@ describe('dashboard history', () => {
     const other = (await login('admin@nbm.mw')).body.accessToken;
     expect(JSON.stringify(await dashboard(other))).not.toContain(atmId);
     expect((await call('GET', '/bank/reports/dashboard?days=8', adminToken)).status).toBe(400);
+    const today = await dashboard(adminToken, 1);
+    expect(today.days).toBe(1);
+    expect(today.dailyAvailability).toHaveLength(1);
+    expect((await dashboard(adminToken, 3)).dailyAvailability).toHaveLength(3);
     expect((await call('GET', '/bank/reports/dashboard', platformToken)).status).toBe(403);
     await setStatus('operational');
   });

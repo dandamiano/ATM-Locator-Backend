@@ -24,8 +24,12 @@ const percent = (part: number, whole: number) =>
 const PERIOD_START = `((date_trunc('day', now() AT TIME ZONE $3) - ($2::int - 1) * interval '1 day')
   AT TIME ZONE $3)`;
 
-/** Start of the period of the same length just before it. */
+/**
+ * The period before, to compare with: the same stretch of time `$2` days earlier. Today until now is
+ * compared with yesterday until the same hour, not with the whole of yesterday.
+ */
 const PREVIOUS_START = PERIOD_START.replace('($2::int - 1)', '(2 * $2::int - 1)');
+const PREVIOUS_END = `(now() - $2::int * interval '1 day')`;
 
 /** One row per outage: all statuses out of action between two moments in which the ATM worked. */
 const OUTAGES = `
@@ -95,10 +99,10 @@ async function currentOutages(bankId: string) {
   return rows.map((row) => ({ atmId: row.atm_id, since: row.since?.toISOString() ?? null }));
 }
 
-/** Repairs that ended in the period, or with `previous` in the period just before it. */
+/** Repairs that ended in the period, or with `previous` in the period before (see above). */
 async function repairs(bankId: string, days: number, previous = false) {
   const window = previous
-    ? `ended_at >= ${PREVIOUS_START} AND ended_at < ${PERIOD_START}`
+    ? `ended_at >= ${PREVIOUS_START} AND ended_at < ${PREVIOUS_END}`
     : `ended_at >= ${PERIOD_START}`;
   const { rows } = await pool.query<{ count: number; seconds: number | null }>(
     `WITH ${OUTAGES.replaceAll('$2', '$4')}
@@ -115,8 +119,8 @@ async function repairs(bankId: string, days: number, previous = false) {
 }
 
 /**
- * The period just before this one, to compare with. Availability is left out unless the history
- * covers that whole period, so that a part is never compared with a whole.
+ * The period before this one, to compare with (see PREVIOUS_START). Availability is left out unless
+ * the history covers that whole period, so that a part is never compared with a whole.
  */
 async function previousPeriod(bankId: string, days: number) {
   const { rows } = await pool.query<{
@@ -126,7 +130,7 @@ async function previousPeriod(bankId: string, days: number) {
     total: number | null;
     reports: number;
   }>(
-    `WITH w AS (SELECT ${PREVIOUS_START} AS starts, ${PERIOD_START} AS ends)
+    `WITH w AS (SELECT ${PREVIOUS_START} AS starts, ${PREVIOUS_END} AS ends)
      SELECT to_char(w.starts AT TIME ZONE $3, 'YYYY-MM-DD') AS from,
             COALESCE((SELECT MIN(recorded_at) FROM atm_status_history WHERE bank_id = $1)
               <= w.starts, false) AS covered,
