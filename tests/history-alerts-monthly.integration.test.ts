@@ -112,6 +112,9 @@ describe('status notes and history', () => {
       statusNote: '  Card reader jammed  ',
     });
     expect(changed.status).toBe(200);
+    // The status is a few moments old.
+    const since = Date.parse(changed.body.statusSince);
+    expect(Date.now() - since).toBeLessThan(60_000);
 
     const history = await call('GET', `/bank/atms/${atm.id}/history?days=7`, adminToken);
     expect(history.status).toBe(200);

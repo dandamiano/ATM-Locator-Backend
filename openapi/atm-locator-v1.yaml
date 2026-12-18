@@ -2581,6 +2581,11 @@ components:
           nullable: true
         status:
           $ref: '#/components/schemas/AtmStatus'
+        statusSince:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the ATM got its current status; null if that was before records began.
         activeLanes:
           type: integer
           minimum: 1

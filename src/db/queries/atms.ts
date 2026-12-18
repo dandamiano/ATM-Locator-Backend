@@ -35,6 +35,7 @@ export type BankAtmRow = {
   wait_freshness: string | null;
   services: Record<string, boolean>;
   card_brands: Record<string, boolean>;
+  status_since: Date | null;
 };
 
 /** Shared SELECT for bank ATM views (includes wait snapshot join). */
@@ -52,7 +53,9 @@ export const BANK_ATM_SELECT = `
          COALESCE((
            SELECT jsonb_object_agg(c.brand_code, c.supported)
            FROM atm_card_brands c WHERE c.atm_id = a.id
-         ), '{}') AS card_brands
+         ), '{}') AS card_brands,
+         (SELECT h.started_at FROM atm_status_history h
+          WHERE h.atm_id = a.id AND h.ended_at IS NULL) AS status_since
   FROM atms a
   LEFT JOIN wait_snapshots w ON w.atm_id = a.id
 `;
@@ -148,6 +151,8 @@ export function toBankAtmDto(row: BankAtmRow) {
     lng: row.lng,
     hours: hoursSummary(row.hours_json),
     status: row.status,
+    /** When the ATM got its current status; null if that was before records began. */
+    statusSince: row.status_since ? row.status_since.toISOString() : null,
     activeLanes: row.active_lanes,
     services: row.services,
     cardBrands: row.card_brands,

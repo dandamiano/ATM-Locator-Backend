@@ -148,9 +148,12 @@ async function main() {
           id, service, service !== 'mini_statement' || i % 3 !== 0,
         ]);
       }
-      for (const brand of ['visa', 'mastercard', 'natswitch']) {
+      // Mastercard is missing at every fourth ATM; UnionPay is recorded only where it works.
+      for (const brand of ['visa', 'mastercard', 'unionpay', 'natswitch']) {
+        if (brand === 'unionpay' && i % 3 !== 0) continue;
+        const supported = brand !== 'mastercard' || i % 4 !== 3;
         await tx.query(`INSERT INTO atm_card_brands (atm_id, brand_code, supported) VALUES ($1,$2,$3)`, [
-          id, brand, brand !== 'mastercard' || i % 4 !== 3,
+          id, brand, supported,
         ]);
       }
     }
