@@ -2105,6 +2105,39 @@ components:
                 type: number
               reportCount:
                 type: integer
+        downtimeByStatus:
+          type: array
+          description: Time out of action in the period per status, longest first
+          items:
+            type: object
+            properties:
+              status:
+                type: string
+                enum: [out_of_service, out_of_cash, temporarily_unavailable, maintenance]
+              seconds:
+                type: integer
+        previous:
+          type: object
+          description: The period of the same length just before, to compare with
+          properties:
+            from:
+              type: string
+              format: date
+              description: First local day of that period
+            availability:
+              type: number
+              nullable: true
+              description: Null unless the status history covers that whole period
+            reportCount:
+              type: integer
+            repairs:
+              type: object
+              properties:
+                count:
+                  type: integer
+                averageSeconds:
+                  type: integer
+                  nullable: true
 
     PlatformDashboard:
       type: object

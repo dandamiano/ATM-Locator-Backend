@@ -24,6 +24,9 @@ const percent = (part: number, whole: number) =>
 const PERIOD_START = `((date_trunc('day', now() AT TIME ZONE $3) - ($2::int - 1) * interval '1 day')
   AT TIME ZONE $3)`;
 
+/** Start of the period of the same length just before it. */
+const PREVIOUS_START = PERIOD_START.replace('($2::int - 1)', '(2 * $2::int - 1)');
+
 /** One row per outage: all statuses out of action between two moments in which the ATM worked. */
 const OUTAGES = `
   numbered AS (
@@ -92,19 +95,86 @@ async function currentOutages(bankId: string) {
   return rows.map((row) => ({ atmId: row.atm_id, since: row.since?.toISOString() ?? null }));
 }
 
-async function repairs(bankId: string, days: number) {
+/** Repairs that ended in the period, or with `previous` in the period just before it. */
+async function repairs(bankId: string, days: number, previous = false) {
+  const window = previous
+    ? `ended_at >= ${PREVIOUS_START} AND ended_at < ${PERIOD_START}`
+    : `ended_at >= ${PERIOD_START}`;
   const { rows } = await pool.query<{ count: number; seconds: number | null }>(
     `WITH ${OUTAGES.replaceAll('$2', '$4')}
      SELECT COUNT(*)::int AS count,
             AVG(EXTRACT(EPOCH FROM ended_at - since))::float8 AS seconds
      FROM outages
      WHERE next_status = 'operational'
-       AND ended_at >= ${PERIOD_START}
+       AND ${window}
        AND ended_at - since >= $5 * interval '1 second'`,
     [bankId, days, config.reportTimeZone, OUT_OF_ACTION, MIN_OUTAGE_SEC],
   );
   const { count, seconds } = rows[0]!;
   return { count, averageSeconds: seconds == null ? null : Math.round(seconds) };
+}
+
+/**
+ * The period just before this one, to compare with. Availability is left out unless the history
+ * covers that whole period, so that a part is never compared with a whole.
+ */
+async function previousPeriod(bankId: string, days: number) {
+  const { rows } = await pool.query<{
+    from: string;
+    covered: boolean;
+    up: number | null;
+    total: number | null;
+    reports: number;
+  }>(
+    `WITH w AS (SELECT ${PREVIOUS_START} AS starts, ${PERIOD_START} AS ends)
+     SELECT to_char(w.starts AT TIME ZONE $3, 'YYYY-MM-DD') AS from,
+            COALESCE((SELECT MIN(recorded_at) FROM atm_status_history WHERE bank_id = $1)
+              <= w.starts, false) AS covered,
+            (SELECT SUM(EXTRACT(EPOCH FROM
+                LEAST(COALESCE(h.ended_at, now()), w.ends) - GREATEST(h.recorded_at, w.starts)
+              )) FILTER (WHERE h.status = 'operational')::float8
+             FROM atm_status_history h
+             WHERE h.bank_id = $1 AND h.recorded_at < w.ends
+               AND COALESCE(h.ended_at, now()) > w.starts) AS up,
+            (SELECT SUM(EXTRACT(EPOCH FROM
+                LEAST(COALESCE(h.ended_at, now()), w.ends) - GREATEST(h.recorded_at, w.starts)
+              ))::float8
+             FROM atm_status_history h
+             WHERE h.bank_id = $1 AND h.recorded_at < w.ends
+               AND COALESCE(h.ended_at, now()) > w.starts) AS total,
+            (SELECT COUNT(*)::int
+             FROM queue_observations o
+             JOIN atms a ON a.id = o.atm_id AND a.retired_at IS NULL
+             WHERE a.bank_id = $1 AND o.observed_at >= w.starts AND o.observed_at < w.ends)
+              AS reports
+     FROM w`,
+    [bankId, days, config.reportTimeZone],
+  );
+  const row = rows[0]!;
+  return {
+    from: row.from,
+    availability: row.covered ? percent(row.up ?? 0, row.total ?? 0) : null,
+    reportCount: row.reports,
+  };
+}
+
+/** Time out of action in the period, per status: shows whether cash or repairs cost the most. */
+async function downtimeByStatus(bankId: string, days: number) {
+  const { rows } = await pool.query<{ status: string; seconds: number }>(
+    `SELECT h.status,
+            SUM(EXTRACT(EPOCH FROM
+              COALESCE(h.ended_at, now()) - GREATEST(h.recorded_at, ${PERIOD_START})
+            ))::float8 AS seconds
+     FROM atm_status_history h
+     JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
+     WHERE h.bank_id = $1
+       AND h.status = ANY($4::text[])
+       AND COALESCE(h.ended_at, now()) > ${PERIOD_START}
+     GROUP BY h.status
+     ORDER BY seconds DESC`,
+    [bankId, days, config.reportTimeZone, OUT_OF_ACTION],
+  );
+  return rows.map((row) => ({ status: row.status, seconds: Math.round(row.seconds) }));
 }
 
 async function mostDowntime(bankId: string, days: number) {
@@ -177,15 +247,19 @@ async function recordedSince(bankId: string) {
 }
 
 export async function bankDashboard(bankId: string, days: number) {
-  const [since, daily, outages, repaired, downtime, hours, busiest] = await Promise.all([
-    recordedSince(bankId),
-    dailyAvailability(bankId, days),
-    currentOutages(bankId),
-    repairs(bankId, days),
-    mostDowntime(bankId, days),
-    busyHours(bankId, days),
-    busiestAtms(bankId, days),
-  ]);
+  const [since, daily, outages, repaired, downtime, hours, busiest, previous, repairedBefore, causes] =
+    await Promise.all([
+      recordedSince(bankId),
+      dailyAvailability(bankId, days),
+      currentOutages(bankId),
+      repairs(bankId, days),
+      mostDowntime(bankId, days),
+      busyHours(bankId, days),
+      busiestAtms(bankId, days),
+      previousPeriod(bankId, days),
+      repairs(bankId, days, true),
+      downtimeByStatus(bankId, days),
+    ]);
   return {
     days,
     recordedSince: since,
@@ -193,7 +267,9 @@ export async function bankDashboard(bankId: string, days: number) {
     outages,
     repairs: repaired,
     mostDowntime: downtime,
+    downtimeByStatus: causes,
     busyHours: hours,
     busiestAtms: busiest,
+    previous: { ...previous, repairs: repairedBefore },
   };
 }

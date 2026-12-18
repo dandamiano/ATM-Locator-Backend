@@ -363,6 +363,14 @@ describe('dashboard history', () => {
     expect(Math.abs(body.mostDowntime[0].downSeconds - 18 * 3600)).toBeLessThan(60);
     expect(body.dailyAvailability).toHaveLength(7);
     expect(body.dailyAvailability[0].percent).toBeNull();
+    const cause = (status: string) =>
+      body.downtimeByStatus.find((c: { status: string }) => c.status === status).seconds;
+    for (const status of ['out_of_cash', 'maintenance', 'out_of_service']) {
+      expect(Math.abs(cause(status) - 6 * 3600)).toBeLessThan(60);
+    }
+    // Two days of history do not cover the week before, so nothing is compared.
+    expect(body.previous.availability).toBeNull();
+    expect(body.previous.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it('does not claim to know when an outage began before recording', async () => {
@@ -371,6 +379,24 @@ describe('dashboard history', () => {
       [atmId],
     );
     expect((await dashboard()).outages).toContainEqual({ atmId, since: null });
+  });
+
+  it('compares with the period before, once it is fully recorded', async () => {
+    await pool.query(`DELETE FROM atm_status_history WHERE atm_id = $1`, [atmId]);
+    await pool.query(
+      `INSERT INTO atm_status_history (atm_id, bank_id, status, started_at, recorded_at)
+       VALUES ($1, $2, 'operational', now() - interval '20 days', now() - interval '20 days')`,
+      [atmId, bankId],
+    );
+    await pool.query(
+      `INSERT INTO queue_observations (id, atm_id, source, count, observed_at, client_event_id)
+       VALUES ($1, $2, 'human_report', 3, now() - interval '10 days', $3)`,
+      [randomUUID(), atmId, randomUUID()],
+    );
+    const { previous } = await dashboard();
+    expect(previous.availability).toBe(100);
+    expect(previous.reportCount).toBeGreaterThanOrEqual(1);
+    expect(previous.repairs).toEqual({ count: 0, averageSeconds: null });
   });
 
   it('shows a bank only its own ATMs and checks the period', async () => {
