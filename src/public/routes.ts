@@ -19,6 +19,13 @@ const CITIES = [
   { id: 'blantyre', name: 'Blantyre', lat: -15.7861, lng: 35.0058 },
   { id: 'mzuzu', name: 'Mzuzu', lat: -11.4587, lng: 34.0151 },
   { id: 'zomba', name: 'Zomba', lat: -15.385, lng: 35.3188 },
+  // Smaller towns: the start screen shows them behind "More towns".
+  { id: 'kasungu', name: 'Kasungu', lat: -13.0333, lng: 33.4833 },
+  { id: 'mangochi', name: 'Mangochi', lat: -14.4782, lng: 35.2645 },
+  { id: 'karonga', name: 'Karonga', lat: -9.9333, lng: 33.9333 },
+  { id: 'salima', name: 'Salima', lat: -13.7804, lng: 34.4587 },
+  { id: 'dedza', name: 'Dedza', lat: -14.3779, lng: 34.3332 },
+  { id: 'liwonde', name: 'Liwonde', lat: -15.0667, lng: 35.2333 },
 ];
 
 const SELECT_COLS = PUBLIC_ATM_SELECT_COLS;
