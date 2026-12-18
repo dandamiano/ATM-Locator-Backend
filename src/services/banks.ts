@@ -27,8 +27,11 @@ export async function getProfile(bankId: string) {
     status: string;
     logo_object_key: string | null;
     brand_color: string | null;
+    alert_emails: string[];
+    alert_after_minutes: number;
   }>(
-    `SELECT id, name, slug, status, logo_object_key, brand_color FROM banks WHERE id = $1`,
+    `SELECT id, name, slug, status, logo_object_key, brand_color, alert_emails, alert_after_minutes
+     FROM banks WHERE id = $1`,
     [bankId],
   );
   const b = rows[0];
@@ -40,31 +43,56 @@ export async function getProfile(bankId: string) {
     status: b.status,
     logoUrl: logoUrl(b.logo_object_key),
     brandColor: b.brand_color,
+    alerts: {
+      emails: b.alert_emails,
+      afterMinutes: b.alert_after_minutes,
+      /** False while the server has no mail server (SMTP_URL): then no alert goes out. */
+      mailReady: Boolean(config.smtpUrl),
+    },
   };
 }
+
+/** How long an ATM may be out of action before the bank gets an email, in minutes. */
+export const ALERT_AFTER_MINUTES = [30, 60, 120, 240, 480] as const;
+export const MAX_ALERT_EMAILS = 10;
+
+export type ProfilePatch = {
+  name?: string;
+  brandColor?: string | null;
+  alerts?: { emails: string[]; afterMinutes: number };
+};
 
 /** `brandColor: null` goes back to the standard colour. */
 export async function patchProfile(
   bankId: string,
   actorUserId: string,
-  patch: { name?: string; brandColor?: string | null },
+  patch: ProfilePatch,
 ) {
   const before = await getProfile(bankId);
+  const emails = patch.alerts
+    ? [...new Set(patch.alerts.emails.map((email) => email.trim().toLowerCase()))]
+    : before.alerts.emails;
   const after = {
     name: patch.name ?? before.name,
     brandColor:
       patch.brandColor === undefined
         ? before.brandColor
         : (patch.brandColor?.toLowerCase() ?? null),
+    alertEmails: emails,
+    alertAfterMinutes: patch.alerts?.afterMinutes ?? before.alerts.afterMinutes,
   };
-  const changes = diffFields(before, after, ['name', 'brandColor']);
+  const changes = diffFields(
+    { ...before, alertEmails: before.alerts.emails, alertAfterMinutes: before.alerts.afterMinutes },
+    after,
+    ['name', 'brandColor', 'alertEmails', 'alertAfterMinutes'],
+  );
   if (Object.keys(changes).length > 0) {
     await withTransaction(async (tx) => {
-      await tx.query(`UPDATE banks SET name = $1, brand_color = $2 WHERE id = $3`, [
-        after.name,
-        after.brandColor,
-        bankId,
-      ]);
+      await tx.query(
+        `UPDATE banks SET name = $1, brand_color = $2, alert_emails = $3, alert_after_minutes = $4
+         WHERE id = $5`,
+        [after.name, after.brandColor, after.alertEmails, after.alertAfterMinutes, bankId],
+      );
       await writeAudit(tx, {
         actorUserId,
         bankId,
@@ -140,7 +168,7 @@ export async function setLogoObjectKey(bankId: string, actorUserId: string, key:
 
 export async function listApiKeys(bankId: string) {
   const { rows } = await pool.query(
-    `SELECT id, key_prefix, label, scopes, created_at, revoked_at
+    `SELECT id, key_prefix, label, scopes, created_at, revoked_at, last_used_at
      FROM api_credentials WHERE bank_id = $1 ORDER BY created_at DESC`,
     [bankId],
   );
@@ -152,6 +180,8 @@ export async function listApiKeys(bankId: string) {
       scopes: k.scopes,
       createdAt: k.created_at.toISOString(),
       revokedAt: k.revoked_at ? k.revoked_at.toISOString() : null,
+      /** Updated at most once a minute. */
+      lastUsedAt: k.last_used_at ? k.last_used_at.toISOString() : null,
     })),
   };
 }
@@ -196,4 +226,26 @@ export async function revokeApiKey(bankId: string, actorUserId: string, keyId: s
       entityId: keyId,
     });
   });
+}
+
+/** What the sign-in page of one bank shows. Suspended banks are not shown. */
+export async function getPublicBranding(slug: string) {
+  const { rows } = await pool.query<{
+    name: string;
+    slug: string;
+    logo_object_key: string | null;
+    brand_color: string | null;
+  }>(
+    `SELECT name, slug, logo_object_key, brand_color FROM banks
+     WHERE slug = $1 AND status = 'active'`,
+    [slug.toLowerCase()],
+  );
+  const bank = rows[0];
+  if (!bank) throw new AppError('not_found', 'Bank not found');
+  return {
+    name: bank.name,
+    slug: bank.slug,
+    logoUrl: logoUrl(bank.logo_object_key),
+    brandColor: bank.brand_color,
+  };
 }

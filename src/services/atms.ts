@@ -196,3 +196,73 @@ export async function getAtmQrMeta(bankId: string, atmId: string) {
   if (!rows[0]) throw new AppError('not_found', 'ATM not found');
   return rows[0];
 }
+
+export const MAX_IMPORT_ROWS = 1000;
+
+export type ImportAtm = {
+  siteCode: string;
+  name: string;
+  region: string;
+  district: string;
+  town: string;
+  lat: number;
+  lng: number;
+  hours?: string;
+  status: string;
+  activeLanes: number;
+};
+
+export type ImportIssue = { index: number; field: string; message: string };
+
+/**
+ * Adds many ATMs at once, e.g. from a spreadsheet: all of them, or none when any row has a problem.
+ * `issues` name the row by its index in `atms`. With `dryRun`, only checks.
+ */
+export async function importAtms(
+  bankId: string,
+  actorUserId: string,
+  atms: ImportAtm[],
+  dryRun: boolean,
+) {
+  const issues: ImportIssue[] = [];
+  const seen = new Map<string, number>();
+  atms.forEach((atm, index) => {
+    const code = atm.siteCode.toUpperCase();
+    if (seen.has(code)) {
+      issues.push({ index, field: 'siteCode', message: 'Same site code as an earlier row' });
+    } else {
+      seen.set(code, index);
+    }
+  });
+  // Site codes are unique across all banks, since reporters check in with them.
+  const { rows } = await pool.query<{ code: string; own: boolean }>(
+    `SELECT upper(site_code) AS code, bank_id = $2 AS own FROM atms WHERE upper(site_code) = ANY($1)`,
+    [[...seen.keys()], bankId],
+  );
+  for (const row of rows) {
+    issues.push({
+      index: seen.get(row.code)!,
+      field: 'siteCode',
+      message: row.own ? 'Your bank already has an ATM with this site code' : 'This site code is already in use',
+    });
+  }
+  issues.sort((a, b) => a.index - b.index);
+  if (issues.length > 0) {
+    throw new AppError('validation_error', 'Some rows have problems. Nothing was imported.', {
+      issues,
+    });
+  }
+  if (dryRun) return { created: 0, valid: atms.length };
+
+  return withTransaction(async (tx) => {
+    for (const atm of atms) await insertAtm(tx, { bankId, ...atm });
+    await writeAudit(tx, {
+      actorUserId,
+      bankId,
+      action: 'atm.imported',
+      entityType: 'atm',
+      meta: { count: atms.length },
+    });
+    return { created: atms.length, valid: atms.length };
+  });
+}

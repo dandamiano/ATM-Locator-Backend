@@ -268,8 +268,11 @@ describe('password set by an administrator', () => {
     await edit({ displayName: 'Renamed' });
     expect((await atms(token)).status).toBe(200);
     await edit({ password: 'ResetPass1!' });
-    expect((await atms(token)).status).toBe(403);
-    expect((await login(email, 'ResetPass1!')).body.user.mustChangePassword).toBe(true);
+    // A reset signs the person out everywhere; the new password has to be replaced first.
+    expect((await atms(token)).status).toBe(401);
+    const again = await login(email, 'ResetPass1!');
+    expect(again.body.user.mustChangePassword).toBe(true);
+    expect((await atms(again.body.accessToken)).status).toBe(403);
   });
 
   it('does not apply to a password an administrator sets for themselves', async () => {

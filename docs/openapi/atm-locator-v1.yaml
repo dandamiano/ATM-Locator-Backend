@@ -201,10 +201,41 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /public/banks/{slug}:
+    get:
+      tags: [Public]
+      summary: Branding of one bank, for its own sign-in page in the back office
+      description: Only active banks. The same name, logo and colour the bank shows anyway.
+      operationId: publicGetBankBranding
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9-]{1,64}$'
+      responses:
+        '200':
+          description: Branding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankBranding'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /auth/login:
     post:
       tags: [Auth]
       summary: Bank or platform user login
+      description: >-
+        Each sign-in opens a session (see `/auth/security`); its token stops working when the
+        session is signed out. When the account has two-step sign-in, the answer is
+        `{ mfaRequired: true, mfaToken }` instead of a token: send the code to `/auth/login/mfa`.
+        After 5 wrong passwords or codes in a row the account is locked for 15 minutes: 429 with
+        `details.reason` set to `account_locked` and a `Retry-After` header.
       operationId: authLogin
       requestBody:
         required: true
@@ -214,11 +245,49 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
+          description: JWT issued, or the second step is needed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LoginResponse'
+                  - $ref: '#/components/schemas/MfaRequired'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/login/mfa:
+    post:
+      tags: [Auth]
+      summary: Second sign-in step
+      description: >-
+        A 6-digit code from the authenticator app, or one of the recovery codes (each works once).
+        The `mfaToken` from `/auth/login` is valid for 5 minutes. Wrong codes count towards the
+        lockout.
+      operationId: authLoginMfa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mfaToken, code]
+              properties:
+                mfaToken:
+                  type: string
+                code:
+                  type: string
+                  example: '123456'
+      responses:
+        '200':
           description: JWT issued
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
@@ -227,7 +296,7 @@ paths:
   /auth/logout:
     post:
       tags: [Auth]
-      summary: Logout (invalidate refresh/session if used)
+      summary: Sign out; ends this session, so its token stops working
       operationId: authLogout
       security:
         - BearerAuth: []
@@ -243,7 +312,8 @@ paths:
       summary: Change your own password
       description: >-
         The only call besides logout that works while `mustChangePassword` is true. Until then,
-        `/bank/*` answers 403 with `details.reason` set to `password_change_required`.
+        `/bank/*` answers 403 with `details.reason` set to `password_change_required`. Ends every
+        other session of the account.
       operationId: authChangePassword
       security:
         - BearerAuth: []
@@ -264,6 +334,179 @@ paths:
       responses:
         '204':
           description: Password changed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/security:
+    get:
+      tags: [Auth]
+      summary: Two-step sign-in status and open sessions of the signed-in account
+      operationId: authSecurity
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Security overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSecurity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/sessions/{sessionId}:
+    delete:
+      tags: [Auth]
+      summary: Sign out one session of your own account
+      operationId: authRevokeSession
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Signed out
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /auth/sessions/sign-out-others:
+    post:
+      tags: [Auth]
+      summary: Sign out every other session of your own account
+      operationId: authSignOutOthers
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: How many sessions ended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signedOut]
+                properties:
+                  signedOut:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/mfa/setup:
+    post:
+      tags: [Auth]
+      summary: Start setting up two-step sign-in
+      description: >-
+        Returns a new secret as text, as an `otpauth://` address and as a QR code to scan with an
+        authenticator app. It counts only after `/auth/mfa/enable` with a first code.
+      operationId: authMfaSetup
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: New secret
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauthUrl, qrCode]
+                properties:
+                  secret:
+                    type: string
+                    description: Base32, for typing into the app by hand
+                  otpauthUrl:
+                    type: string
+                  qrCode:
+                    type: string
+                    description: PNG data URL
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Two-step sign-in is already on
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/mfa/enable:
+    post:
+      tags: [Auth]
+      summary: Turn two-step sign-in on with a first code
+      description: Returns ten recovery codes, shown only this once.
+      operationId: authMfaEnable
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          description: On
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/mfa/disable:
+    post:
+      tags: [Auth]
+      summary: Turn two-step sign-in off (needs the password)
+      operationId: authMfaDisable
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordConfirmation'
+      responses:
+        '204':
+          description: Off
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/mfa/recovery-codes:
+    post:
+      tags: [Auth]
+      summary: Replace the recovery codes (needs the password)
+      description: The old codes stop working.
+      operationId: authMfaRecoveryCodes
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordConfirmation'
+      responses:
+        '200':
+          description: New codes, shown only this once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCodes'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -543,6 +786,52 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /bank/atms/import:
+    post:
+      tags: [Bank]
+      summary: Add many ATMs at once
+      description: >-
+        Requires `bank_admin`. All rows are checked first; if any has a problem, nothing is added
+        and the 400 answer lists them in `details.issues` as `{ index, field, message }`, where
+        `index` is the row's place in `atms`. With `dryRun`, only checks.
+      operationId: bankImportAtms
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [atms]
+              properties:
+                dryRun:
+                  type: boolean
+                  default: false
+                atms:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    $ref: '#/components/schemas/AtmImportRow'
+      responses:
+        '200':
+          description: Added (or, with dryRun, all rows are fine)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created, valid]
+                properties:
+                  created:
+                    type: integer
+                  valid:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /bank/atms/{atmId}:
     parameters:
       - $ref: '#/components/parameters/AtmId'
@@ -650,6 +939,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BankDashboard'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /bank/reports/monthly.pdf:
+    get:
+      tags: [Bank]
+      summary: One-page PDF summary of one calendar month
+      description: >-
+        Availability, repairs, average outage and queue reports against the month before, causes
+        of downtime, the ATMs down longest, the longest queues and the busiest hours. The current
+        month runs until now and is compared with the same days of the month before.
+      operationId: bankReportMonthlyPdf
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: month
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+            example: '2026-11'
+      responses:
+        '200':
+          description: PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
 
@@ -1408,6 +1729,141 @@ components:
               type: boolean
               description: The password was set by an administrator and has to be replaced first
 
+    MfaRequired:
+      type: object
+      required: [mfaRequired, mfaToken]
+      properties:
+        mfaRequired:
+          type: boolean
+          enum: [true]
+        mfaToken:
+          type: string
+          description: For `/auth/login/mfa`, valid for 5 minutes
+
+    AccountSecurity:
+      type: object
+      required: [mfaEnabled, mfaEnabledAt, recoveryCodesLeft, sessions]
+      properties:
+        mfaEnabled:
+          type: boolean
+        mfaEnabledAt:
+          type: string
+          format: date-time
+          nullable: true
+        recoveryCodesLeft:
+          type: integer
+        sessions:
+          type: array
+          description: Open sessions, most recently used first
+          items:
+            type: object
+            required: [id, createdAt, lastSeenAt, current]
+            properties:
+              id:
+                type: string
+                format: uuid
+              createdAt:
+                type: string
+                format: date-time
+              lastSeenAt:
+                type: string
+                format: date-time
+                description: Updated at most once a minute
+              userAgent:
+                type: string
+                nullable: true
+              ip:
+                type: string
+                nullable: true
+              current:
+                type: boolean
+                description: The session of the token that asked
+
+    RecoveryCodes:
+      type: object
+      required: [recoveryCodes]
+      properties:
+        recoveryCodes:
+          type: array
+          items:
+            type: string
+            example: K7QF-2M9X
+
+    PasswordConfirmation:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+
+    BankBranding:
+      type: object
+      required: [name, slug, logoUrl, brandColor]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        logoUrl:
+          type: string
+          format: uri
+          nullable: true
+        brandColor:
+          type: string
+          nullable: true
+
+    AlertSettings:
+      type: object
+      required: [emails, afterMinutes]
+      description: >-
+        Emails go out when an ATM stays out of action longer than `afterMinutes`, and when it works
+        again. Needs SMTP_URL on the server. No addresses: no alerts.
+      properties:
+        emails:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            format: email
+        afterMinutes:
+          type: integer
+          enum: [30, 60, 120, 240, 480]
+        mailReady:
+          type: boolean
+          readOnly: true
+          description: False while the server has no mail server set up; then no alert goes out.
+
+    AtmImportRow:
+      type: object
+      required: [siteCode, name, town, lat, lng]
+      properties:
+        siteCode:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,40}$'
+        name:
+          type: string
+        region:
+          type: string
+        district:
+          type: string
+        town:
+          type: string
+        lat:
+          type: number
+        lng:
+          type: number
+        hours:
+          type: string
+        status:
+          type: string
+          enum: [operational, out_of_cash, out_of_service, maintenance, temporarily_unavailable]
+          default: operational
+        activeLanes:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 1
+
     ReporterCheckInRequest:
       type: object
       required: [employeeId, pin]
@@ -1482,6 +1938,8 @@ components:
           nullable: true
           description: The bank's colour in the back office; null means the standard colour
           example: '#0a7d4b'
+        alerts:
+          $ref: '#/components/schemas/AlertSettings'
 
     BankProfilePatch:
       type: object
@@ -1493,6 +1951,8 @@ components:
           nullable: true
           pattern: '^#[0-9a-fA-F]{6}$'
           description: null goes back to the standard colour
+        alerts:
+          $ref: '#/components/schemas/AlertSettings'
 
     BankUser:
       type: object
@@ -1521,7 +1981,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/BankUser'
         - type: object
-          required: [mustChangePassword, createdAt, lastSignInAt]
+          required: [mustChangePassword, createdAt, lastSignInAt, mfaEnabled, locked]
           properties:
             mustChangePassword:
               type: boolean
@@ -1534,6 +1994,14 @@ components:
               format: date-time
               nullable: true
               description: Last back-office sign-in or ATM check-in; null if never.
+            mfaEnabled:
+              type: boolean
+              description: Signs in with a code from an authenticator app as well.
+            locked:
+              type: boolean
+              description: >-
+                Locked for 15 minutes after too many wrong passwords or codes. A new password
+                from an administrator unlocks it.
 
     BankUserCreate:
       type: object
@@ -1567,9 +2035,13 @@ components:
         status:
           type: string
           enum: [active, disabled]
+          description: Disabling signs the person out everywhere.
         password:
           type: string
           format: password
+          description: >-
+            For someone else: has to be replaced at the next sign-in, turns off their two-step
+            sign-in, unlocks the account and signs them out everywhere.
         pin:
           type: string
 
@@ -1785,6 +2257,11 @@ components:
           type: string
           format: date-time
           nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Updated at most once a minute; null if never used
 
     ApiKeyCreate:
       type: object

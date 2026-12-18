@@ -10,6 +10,7 @@ import { freshnessFromObservationAt } from '../wait/engine.js';
 import { config } from '../config.js';
 import { AppError } from '../http/errors.js';
 import { bankDashboard } from './dashboard.js';
+import { monthlyReportPdf } from './monthly-pdf.js';
 
 /**
  * Which sites sent queue reports in a period. Being overdue or stale only means something for the
@@ -65,7 +66,27 @@ export async function reportRoutes(app: FastifyInstance) {
       .object({ days: z.enum(['1', '3', '7', '30', '90']).default('7') })
       .safeParse(req.query);
     if (!q.success) throw new AppError('validation_error', 'days must be 1, 3, 7, 30 or 90');
-    return bankDashboard(req.authUser!.bankId!, Number(q.data.days));
+    return bankDashboard(req.authUser!.bankId!, { days: Number(q.data.days) });
+  });
+
+  // One calendar month as a PDF, for management meetings. The current month runs until now.
+  app.get('/bank/reports/monthly.pdf', { preHandler: bankAuth }, async (req, reply) => {
+    const q = z
+      .object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) })
+      .safeParse(req.query);
+    if (!q.success) throw new AppError('validation_error', 'month must look like 2026-11');
+    const { month } = q.data;
+    const thisMonth = new Intl.DateTimeFormat('en-CA', {
+      timeZone: config.reportTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date());
+    if (month > thisMonth) throw new AppError('validation_error', 'That month has not started yet');
+    const pdf = await monthlyReportPdf(req.authUser!.bankId!, month);
+    return reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="atm-report-${month}.pdf"`)
+      .send(pdf);
   });
 
   app.get('/bank/reports/fleet-health', { preHandler: bankAuth }, async (req) => {

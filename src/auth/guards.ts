@@ -10,6 +10,7 @@ import { AppError } from '../http/errors.js';
 import { assertBankAccess } from '../tenancy/assert.js';
 import { sha256Hex } from './crypto.js';
 import { verifyAccessToken, type AuthUser, type Role } from './jwt.js';
+import { assertSessionActive } from './sessions.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -41,7 +42,9 @@ export async function requireJwt(
 ): Promise<void> {
   const token = bearerToken(req);
   if (!token) throw new AppError('unauthorized', 'Missing bearer token');
-  req.authUser = verifyAccessToken(token);
+  const user = verifyAccessToken(token);
+  await assertSessionActive(user.id, user.sessionId);
+  req.authUser = user;
 }
 
 export function requireRoles(...roles: Role[]) {
@@ -159,6 +162,12 @@ export async function requireApiKey(
     throw new AppError('unauthorized', 'Invalid API key');
   }
   assertBankActive(row.bank_status);
+  // At most once a minute, so that a busy integration does not write on every call.
+  await pool.query(
+    `UPDATE api_credentials SET last_used_at = now()
+     WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`,
+    [row.id],
+  );
   req.apiKeyBank = {
     credentialId: row.id,
     bankId: row.bank_id,

@@ -10,6 +10,7 @@
     "start": "node dist/src/index.js",
     "migrate": "tsx src/db/migrate.ts",
     "seed": "tsx src/db/seed.ts",
+    "demo": "tsx src/db/demo.ts",
     "db:setup": "npm run migrate && npm run seed",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -19,11 +20,12 @@
   "dependencies": {
     "@fastify/cors": "^11.2.0",
     "@fastify/multipart": "^9.3.0",
-    "@fastify/static": "^8.3.0",
+    "@fastify/static": "^11.0.0",
     "argon2": "^0.44.0",
     "dotenv": "^17.2.3",
     "fastify": "^5.6.2",
     "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^10.6.7",
     "pdfkit": "^0.17.2",
     "pg": "^8.16.3",
     "qrcode": "^1.5.4",
@@ -33,6 +35,7 @@
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^24.10.1",
+    "@types/nodemailer": "^8.0.2",
     "@types/pdfkit": "^0.17.3",
     "@types/pg": "^8.15.6",
     "@types/qrcode": "^1.5.6",

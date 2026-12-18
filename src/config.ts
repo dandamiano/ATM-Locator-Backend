@@ -57,6 +57,13 @@ export const config = {
   redisUrl: process.env.REDIS_URL?.trim() || null,
   /** Comma-separated origins; empty = reflect request origin (dev). */
   corsOrigin: process.env.CORS_ORIGIN?.trim() || '',
+  /** smtp://user:password@host:587 or smtps://…:465. Empty: no emails, so no alerts. */
+  smtpUrl: process.env.SMTP_URL?.trim() || '',
+  mailFrom: process.env.MAIL_FROM?.trim() || 'ATM Locator <no-reply@localhost>',
+  /** How often to look for ATMs that are out of action for too long. */
+  alertCheckSec: intEnv('ALERT_CHECK_SEC', 300),
+  /** Address of the back office, for links in emails, e.g. https://office.example.com */
+  backOfficeUrl: process.env.BACK_OFFICE_URL?.trim().replace(/\/+$/, '') || '',
   nearbyMaxRadiusM: 15000,
   nearbyMaxLimit: 50,
 } as const;

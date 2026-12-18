@@ -1,14 +1,20 @@
 /**
  * @module reports/dashboard
  * @layer service
- * @description History and queue figures for a bank's dashboard. Days and hours are local time.
+ * @description History and queue figures for a bank's dashboard and monthly report, for a period
+ * of the last N days or one calendar month. Days and hours are local time.
  */
 
 import { config } from '../config.js';
 import { pool } from '../db/pool.js';
 
 /** Statuses in which customers cannot withdraw cash. */
-const OUT_OF_ACTION = ['out_of_service', 'out_of_cash', 'temporarily_unavailable', 'maintenance'];
+export const OUT_OF_ACTION = [
+  'out_of_service',
+  'out_of_cash',
+  'temporarily_unavailable',
+  'maintenance',
+];
 
 /** With fewer reports, an ATM's average queue says too little to rank it. */
 const MIN_REPORTS = 3;
@@ -20,22 +26,72 @@ const MIN_OUTAGE_SEC = 60;
 const percent = (part: number, whole: number) =>
   whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
 
-/** Start of the first local day of a period of `$2` days that ends today, in time zone `$3`. */
-const PERIOD_START = `((date_trunc('day', now() AT TIME ZONE $3) - ($2::int - 1) * interval '1 day')
-  AT TIME ZONE $3)`;
+/** The last `days` local days until now, or one calendar month ("2026-11"). */
+export type Period = { days: number } | { month: string };
 
 /**
- * The period before, to compare with: the same stretch of time `$2` days earlier. Today until now is
- * compared with yesterday until the same hour, not with the whole of yesterday.
+ * The moments a period starts and ends (now, for one still running), and the period to compare
+ * with: the same stretch of time one period earlier. Today until now is compared with yesterday
+ * until the same hour, not with the whole of yesterday.
  */
-const PREVIOUS_START = PERIOD_START.replace('($2::int - 1)', '(2 * $2::int - 1)');
-const PREVIOUS_END = `(now() - $2::int * interval '1 day')`;
+type Window = { starts: Date; ends: Date; previousStarts: Date; previousEnds: Date; days: number };
 
-/** One row per outage: all statuses out of action between two moments in which the ATM worked. */
-const OUTAGES = `
+async function windowOf(period: Period): Promise<Window> {
+  const tz = config.reportTimeZone;
+  const { rows } = await pool.query<{
+    starts: Date;
+    ends: Date;
+    previous_starts: Date;
+    previous_ends: Date;
+    days: number;
+  }>(
+    'days' in period
+      ? `WITH p AS (
+           SELECT (date_trunc('day', now() AT TIME ZONE $1) - ($2::int - 1) * interval '1 day')
+                    AT TIME ZONE $1 AS starts,
+                  now() AS ends,
+                  (date_trunc('day', now() AT TIME ZONE $1) - (2 * $2::int - 1) * interval '1 day')
+                    AT TIME ZONE $1 AS previous_starts,
+                  now() - $2::int * interval '1 day' AS previous_ends
+         )
+         SELECT *, $2::int AS days FROM p`
+      : `WITH m AS (SELECT to_date($2, 'YYYY-MM')::timestamp AS first),
+         p AS (
+           SELECT m.first AT TIME ZONE $1 AS starts,
+                  LEAST((m.first + interval '1 month') AT TIME ZONE $1, now()) AS ends,
+                  (m.first - interval '1 month') AT TIME ZONE $1 AS previous_starts
+           FROM m
+         )
+         SELECT starts, ends, previous_starts,
+                LEAST(starts, ends - interval '1 month') AS previous_ends,
+                (date_trunc('day', (ends - interval '1 microsecond') AT TIME ZONE $1)::date
+                  - (starts AT TIME ZONE $1)::date + 1) AS days
+         FROM p`,
+    [tz, 'days' in period ? period.days : period.month],
+  );
+  const row = rows[0]!;
+  return {
+    starts: row.starts,
+    ends: row.ends,
+    previousStarts: row.previous_starts,
+    previousEnds: row.previous_ends,
+    days: row.days,
+  };
+}
+
+/** Seconds of a status row that fall between $2 and $3. */
+const OVERLAP = `EXTRACT(EPOCH FROM
+  LEAST(COALESCE(h.ended_at, now()), $3) - GREATEST(h.recorded_at, $2))::float8`;
+const OVERLAPS = `h.recorded_at < $3 AND COALESCE(h.ended_at, now()) > $2`;
+
+/**
+ * One row per outage: all statuses out of action between two moments in which the ATM worked.
+ * `statuses` is the parameter that holds OUT_OF_ACTION.
+ */
+const outagesOf = (statuses: string) => `
   numbered AS (
-    SELECT h.*, h.status = ANY($2::text[]) AS down,
-           COUNT(*) FILTER (WHERE h.status <> ALL($2::text[]))
+    SELECT h.*, h.status = ANY(${statuses}::text[]) AS down,
+           COUNT(*) FILTER (WHERE h.status <> ALL(${statuses}::text[]))
              OVER (PARTITION BY h.atm_id ORDER BY h.id) AS outage,
            LEAD(h.status) OVER (PARTITION BY h.atm_id ORDER BY h.id) AS next_status
     FROM atm_status_history h
@@ -51,15 +107,15 @@ const OUTAGES = `
     GROUP BY atm_id, outage
   )`;
 
-async function dailyAvailability(bankId: string, days: number) {
+async function dailyAvailability(bankId: string, w: Window) {
   const { rows } = await pool.query<{ day: string; up: number | null; total: number | null }>(
     `WITH days AS (
        SELECT to_char(d, 'YYYY-MM-DD') AS day,
-              d AT TIME ZONE $3 AS starts,
-              LEAST((d + interval '1 day') AT TIME ZONE $3, now()) AS ends
+              d AT TIME ZONE $4 AS starts,
+              LEAST((d + interval '1 day') AT TIME ZONE $4, $3) AS ends
        FROM generate_series(
-         date_trunc('day', now() AT TIME ZONE $3) - ($2::int - 1) * interval '1 day',
-         date_trunc('day', now() AT TIME ZONE $3),
+         date_trunc('day', $2::timestamptz AT TIME ZONE $4),
+         date_trunc('day', ($3::timestamptz - interval '1 microsecond') AT TIME ZONE $4),
          interval '1 day'
        ) d
      ),
@@ -77,7 +133,7 @@ async function dailyAvailability(bankId: string, days: number) {
      )
      SELECT day, SUM(seconds) FILTER (WHERE status = 'operational') AS up, SUM(seconds) AS total
      FROM parts GROUP BY day ORDER BY day`,
-    [bankId, days, config.reportTimeZone],
+    [bankId, w.starts, w.ends, config.reportTimeZone],
   );
   const sum = (key: 'up' | 'total') => rows.reduce((all, row) => all + (row[key] ?? 0), 0);
 
@@ -93,36 +149,33 @@ async function dailyAvailability(bankId: string, days: number) {
 /** Since when each ATM that is out of action now has been so; null if that is not known. */
 async function currentOutages(bankId: string) {
   const { rows } = await pool.query<{ atm_id: string; since: Date | null }>(
-    `WITH ${OUTAGES} SELECT atm_id, since FROM outages WHERE ended_at IS NULL`,
+    `WITH ${outagesOf('$2')} SELECT atm_id, since FROM outages WHERE ended_at IS NULL`,
     [bankId, OUT_OF_ACTION],
   );
   return rows.map((row) => ({ atmId: row.atm_id, since: row.since?.toISOString() ?? null }));
 }
 
-/** Repairs that ended in the period, or with `previous` in the period before (see above). */
-async function repairs(bankId: string, days: number, previous = false) {
-  const window = previous
-    ? `ended_at >= ${PREVIOUS_START} AND ended_at < ${PREVIOUS_END}`
-    : `ended_at >= ${PERIOD_START}`;
+/** Repairs: outages that ended with the ATM working again between `starts` and `ends`. */
+async function repairs(bankId: string, starts: Date, ends: Date) {
   const { rows } = await pool.query<{ count: number; seconds: number | null }>(
-    `WITH ${OUTAGES.replaceAll('$2', '$4')}
+    `WITH ${outagesOf('$4')}
      SELECT COUNT(*)::int AS count,
             AVG(EXTRACT(EPOCH FROM ended_at - since))::float8 AS seconds
      FROM outages
      WHERE next_status = 'operational'
-       AND ${window}
+       AND ended_at >= $2 AND ended_at < $3
        AND ended_at - since >= $5 * interval '1 second'`,
-    [bankId, days, config.reportTimeZone, OUT_OF_ACTION, MIN_OUTAGE_SEC],
+    [bankId, starts, ends, OUT_OF_ACTION, MIN_OUTAGE_SEC],
   );
   const { count, seconds } = rows[0]!;
   return { count, averageSeconds: seconds == null ? null : Math.round(seconds) };
 }
 
 /**
- * The period before this one, to compare with (see PREVIOUS_START). Availability is left out unless
- * the history covers that whole period, so that a part is never compared with a whole.
+ * The period to compare with (see Window). Availability is left out unless the history covers
+ * that whole period, so that a part is never compared with a whole.
  */
-async function previousPeriod(bankId: string, days: number) {
+async function previousPeriod(bankId: string, w: Window) {
   const { rows } = await pool.query<{
     from: string;
     covered: boolean;
@@ -130,29 +183,18 @@ async function previousPeriod(bankId: string, days: number) {
     total: number | null;
     reports: number;
   }>(
-    `WITH w AS (SELECT ${PREVIOUS_START} AS starts, ${PREVIOUS_END} AS ends)
-     SELECT to_char(w.starts AT TIME ZONE $3, 'YYYY-MM-DD') AS from,
+    `SELECT to_char($2::timestamptz AT TIME ZONE $4, 'YYYY-MM-DD') AS from,
             COALESCE((SELECT MIN(recorded_at) FROM atm_status_history WHERE bank_id = $1)
-              <= w.starts, false) AS covered,
-            (SELECT SUM(EXTRACT(EPOCH FROM
-                LEAST(COALESCE(h.ended_at, now()), w.ends) - GREATEST(h.recorded_at, w.starts)
-              )) FILTER (WHERE h.status = 'operational')::float8
-             FROM atm_status_history h
-             WHERE h.bank_id = $1 AND h.recorded_at < w.ends
-               AND COALESCE(h.ended_at, now()) > w.starts) AS up,
-            (SELECT SUM(EXTRACT(EPOCH FROM
-                LEAST(COALESCE(h.ended_at, now()), w.ends) - GREATEST(h.recorded_at, w.starts)
-              ))::float8
-             FROM atm_status_history h
-             WHERE h.bank_id = $1 AND h.recorded_at < w.ends
-               AND COALESCE(h.ended_at, now()) > w.starts) AS total,
+              <= $2, false) AS covered,
+            (SELECT SUM(${OVERLAP}) FILTER (WHERE h.status = 'operational')
+             FROM atm_status_history h WHERE h.bank_id = $1 AND ${OVERLAPS}) AS up,
+            (SELECT SUM(${OVERLAP})
+             FROM atm_status_history h WHERE h.bank_id = $1 AND ${OVERLAPS}) AS total,
             (SELECT COUNT(*)::int
              FROM queue_observations o
              JOIN atms a ON a.id = o.atm_id AND a.retired_at IS NULL
-             WHERE a.bank_id = $1 AND o.observed_at >= w.starts AND o.observed_at < w.ends)
-              AS reports
-     FROM w`,
-    [bankId, days, config.reportTimeZone],
+             WHERE a.bank_id = $1 AND o.observed_at >= $2 AND o.observed_at < $3) AS reports`,
+    [bankId, w.previousStarts, w.previousEnds, config.reportTimeZone],
   );
   const row = rows[0]!;
   return {
@@ -163,39 +205,29 @@ async function previousPeriod(bankId: string, days: number) {
 }
 
 /** Time out of action in the period, per status: shows whether cash or repairs cost the most. */
-async function downtimeByStatus(bankId: string, days: number) {
+async function downtimeByStatus(bankId: string, w: Window) {
   const { rows } = await pool.query<{ status: string; seconds: number }>(
-    `SELECT h.status,
-            SUM(EXTRACT(EPOCH FROM
-              COALESCE(h.ended_at, now()) - GREATEST(h.recorded_at, ${PERIOD_START})
-            ))::float8 AS seconds
+    `SELECT h.status, SUM(${OVERLAP}) AS seconds
      FROM atm_status_history h
      JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
-     WHERE h.bank_id = $1
-       AND h.status = ANY($4::text[])
-       AND COALESCE(h.ended_at, now()) > ${PERIOD_START}
+     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND ${OVERLAPS}
      GROUP BY h.status
      ORDER BY seconds DESC`,
-    [bankId, days, config.reportTimeZone, OUT_OF_ACTION],
+    [bankId, w.starts, w.ends, OUT_OF_ACTION],
   );
   return rows.map((row) => ({ status: row.status, seconds: Math.round(row.seconds) }));
 }
 
-async function mostDowntime(bankId: string, days: number) {
+async function mostDowntime(bankId: string, w: Window) {
   const { rows } = await pool.query<{ id: string; name: string; seconds: number }>(
-    `SELECT a.id, a.name,
-            SUM(EXTRACT(EPOCH FROM
-              COALESCE(h.ended_at, now()) - GREATEST(h.recorded_at, ${PERIOD_START})
-            ))::float8 AS seconds
+    `SELECT a.id, a.name, SUM(${OVERLAP}) AS seconds
      FROM atm_status_history h
      JOIN atms a ON a.id = h.atm_id AND a.retired_at IS NULL
-     WHERE h.bank_id = $1
-       AND h.status = ANY($4::text[])
-       AND COALESCE(h.ended_at, now()) > ${PERIOD_START}
+     WHERE h.bank_id = $1 AND h.status = ANY($4::text[]) AND ${OVERLAPS}
      GROUP BY a.id
      ORDER BY seconds DESC, a.name
      LIMIT ${TOP}`,
-    [bankId, days, config.reportTimeZone, OUT_OF_ACTION],
+    [bankId, w.starts, w.ends, OUT_OF_ACTION],
   );
   return rows.map((row) => ({
     atmId: row.id,
@@ -204,16 +236,16 @@ async function mostDowntime(bankId: string, days: number) {
   }));
 }
 
-async function busyHours(bankId: string, days: number) {
+async function busyHours(bankId: string, w: Window) {
   const { rows } = await pool.query<{ hour: number; average: number; reports: number }>(
-    `SELECT EXTRACT(HOUR FROM o.observed_at AT TIME ZONE $3)::int AS hour,
+    `SELECT EXTRACT(HOUR FROM o.observed_at AT TIME ZONE $4)::int AS hour,
             ROUND(AVG(o.count), 1)::float8 AS average,
             COUNT(*)::int AS reports
      FROM queue_observations o
      JOIN atms a ON a.id = o.atm_id AND a.retired_at IS NULL
-     WHERE a.bank_id = $1 AND o.observed_at >= ${PERIOD_START} AND o.observed_at <= now()
+     WHERE a.bank_id = $1 AND o.observed_at >= $2 AND o.observed_at <= $3
      GROUP BY hour ORDER BY hour`,
-    [bankId, days, config.reportTimeZone],
+    [bankId, w.starts, w.ends, config.reportTimeZone],
   );
   return rows.map(({ hour, average, reports }) => ({
     hour,
@@ -222,17 +254,17 @@ async function busyHours(bankId: string, days: number) {
   }));
 }
 
-async function busiestAtms(bankId: string, days: number) {
+async function busiestAtms(bankId: string, w: Window) {
   const { rows } = await pool.query<{ id: string; name: string; average: number; reports: number }>(
     `SELECT a.id, a.name, ROUND(AVG(o.count), 1)::float8 AS average, COUNT(*)::int AS reports
      FROM queue_observations o
      JOIN atms a ON a.id = o.atm_id AND a.retired_at IS NULL
-     WHERE a.bank_id = $1 AND o.observed_at >= ${PERIOD_START} AND o.observed_at <= now()
+     WHERE a.bank_id = $1 AND o.observed_at >= $2 AND o.observed_at <= $3
      GROUP BY a.id
      HAVING COUNT(*) >= ${MIN_REPORTS}
      ORDER BY AVG(o.count) DESC, a.name
      LIMIT ${TOP}`,
-    [bankId, days, config.reportTimeZone],
+    [bankId, w.starts, w.ends],
   );
   return rows.map((row) => ({
     atmId: row.id,
@@ -250,22 +282,23 @@ async function recordedSince(bankId: string) {
   return rows[0]!.since?.toISOString() ?? null;
 }
 
-export async function bankDashboard(bankId: string, days: number) {
+export async function bankDashboard(bankId: string, period: Period) {
+  const w = await windowOf(period);
   const [since, daily, outages, repaired, downtime, hours, busiest, previous, repairedBefore, causes] =
     await Promise.all([
       recordedSince(bankId),
-      dailyAvailability(bankId, days),
+      dailyAvailability(bankId, w),
       currentOutages(bankId),
-      repairs(bankId, days),
-      mostDowntime(bankId, days),
-      busyHours(bankId, days),
-      busiestAtms(bankId, days),
-      previousPeriod(bankId, days),
-      repairs(bankId, days, true),
-      downtimeByStatus(bankId, days),
+      repairs(bankId, w.starts, w.ends),
+      mostDowntime(bankId, w),
+      busyHours(bankId, w),
+      busiestAtms(bankId, w),
+      previousPeriod(bankId, w),
+      repairs(bankId, w.previousStarts, w.previousEnds),
+      downtimeByStatus(bankId, w),
     ]);
   return {
-    days,
+    days: w.days,
     recordedSince: since,
     ...daily,
     outages,

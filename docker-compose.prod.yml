@@ -35,6 +35,9 @@ services:
       PORT: "3847"
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${DOMAIN:?set DOMAIN or PUBLIC_BASE_URL in .env}}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-ATM Locator <no-reply@localhost>}
+      BACK_OFFICE_URL: ${BACK_OFFICE_URL:-}
     # Loopback by default, for use behind an HTTPS proxy. API_BIND=0.0.0.0 exposes plain HTTP: testing only.
     ports:
       - "${API_BIND:-127.0.0.1}:3847:3847"

@@ -8,6 +8,7 @@ import { diffFields } from '../audit/diff.js';
 import { writeAudit } from '../audit/log.js';
 import { hashSecret, verifySecret } from '../auth/crypto.js';
 import type { AuthUser } from '../auth/jwt.js';
+import { revokeSessions } from '../auth/sessions.js';
 import { AppError } from '../http/errors.js';
 import { pool, withTransaction, type DbClient } from '../db/pool.js';
 import * as usersQ from '../db/queries/users.js';
@@ -81,6 +82,8 @@ export async function patchUser(
     password?: string;
     pin?: string;
   },
+  /** Kept open when administrators set their own password. */
+  actorSessionId?: string,
 ) {
   const existing = await usersQ.getBankUser(pool, userId, bankId);
   if (!existing) throw new AppError('not_found', 'User not found');
@@ -97,6 +100,19 @@ export async function patchUser(
       mustChangePassword: passwordHash ? userId !== actorUserId : undefined,
       pinHash,
     });
+    // A new password from an admin is for someone who lost access: it also turns off the second
+    // step (their phone may be gone too) and the lockout. Old sessions end with the old password.
+    if (passwordHash && userId !== actorUserId) {
+      await tx.query(
+        `UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL,
+                totp_last_step = NULL, recovery_codes = '{}', failed_logins = 0, locked_until = NULL
+         WHERE id = $1`,
+        [userId],
+      );
+    }
+    if (passwordHash || body.status === 'disabled') {
+      await revokeSessions(tx, userId, userId === actorUserId ? actorSessionId : undefined);
+    }
     const updated = usersQ.toUserDto(row!);
     const changes = diffFields(usersQ.toUserDto(existing), updated, [
       'displayName',
@@ -131,6 +147,7 @@ export async function deactivateUser(
   await withTransaction(async (tx) => {
     const ok = await usersQ.deactivateBankUser(tx, userId, bankId);
     if (!ok) throw new AppError('not_found', 'User not found');
+    await revokeSessions(tx, userId);
     await writeAudit(tx, {
       actorUserId,
       bankId,

@@ -31,6 +31,8 @@ export type UserListRow = UserRow & {
   must_change_password: boolean;
   created_at: Date;
   last_sign_in_at: Date | null;
+  mfa_enabled: boolean;
+  locked: boolean;
 };
 
 /** The list adds when each person last signed in or checked in at an ATM, from the audit log. */
@@ -40,13 +42,18 @@ export function toUserListDto(u: UserListRow) {
     mustChangePassword: u.must_change_password,
     createdAt: u.created_at.toISOString(),
     lastSignInAt: u.last_sign_in_at?.toISOString() ?? null,
+    mfaEnabled: u.mfa_enabled,
+    /** Locked for a while after too many wrong passwords or codes. */
+    locked: u.locked,
   };
 }
 
 export async function listBankUsers(db: DbClient, bankId: string) {
   const { rows } = await db.query<UserListRow>(
     `SELECT u.id, u.email, u.employee_id, u.display_name, u.role, u.status,
-            u.must_change_password, u.created_at, s.last_sign_in_at
+            u.must_change_password, u.created_at, s.last_sign_in_at,
+            u.totp_enabled_at IS NOT NULL AS mfa_enabled,
+            COALESCE(u.locked_until > now(), false) AS locked
      FROM users u
      LEFT JOIN (
        SELECT actor_user_id, max(at) AS last_sign_in_at

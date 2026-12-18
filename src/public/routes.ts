@@ -12,6 +12,7 @@ import { config } from '../config.js';
 import { PUBLIC_ATM_SELECT_COLS } from '../db/queries/atms.js';
 import { mapPublicAtm, type PublicAtmRow } from './mapper.js';
 import { waitSummaryFromRow, type WaitSnapshot } from '../wait/engine.js';
+import { getPublicBranding } from '../services/banks.js';
 
 const CITIES = [
   { id: 'lilongwe', name: 'Lilongwe', lat: -13.9626, lng: 33.7741 },
@@ -38,6 +39,13 @@ function waitFromRow(row: PublicAtmRow): WaitSnapshot | null {
 
 export async function publicRoutes(app: FastifyInstance) {
   app.get('/public/meta/cities', async () => ({ cities: CITIES }));
+
+  // For the bank's own sign-in page in the back office: only what that page shows anyway.
+  app.get('/public/banks/:slug', async (req) => {
+    const { slug } = req.params as { slug: string };
+    if (!/^[a-z0-9-]{1,64}$/i.test(slug)) throw new AppError('not_found', 'Bank not found');
+    return getPublicBranding(slug);
+  });
 
   app.get('/public/atms/nearby', async (req) => {
     const q = z

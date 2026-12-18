@@ -26,6 +26,36 @@ import * as userService from '../services/users.js';
 
 const LOGO_EXTENSIONS = ['png', 'svg'];
 
+const text = (max: number, what: string) =>
+  z.string().trim().min(1, `${what} is missing`).max(max, `${what} is too long`);
+
+/** One ATM of an import. Messages are shown to the person next to the row. */
+const ImportAtm = z.object({
+  siteCode: text(40, 'Site code').regex(
+    /^[A-Za-z0-9_-]+$/,
+    'Use only letters, digits, - and _ in the site code',
+  ),
+  name: text(120, 'Name'),
+  region: z.string().trim().max(80).default(''),
+  district: z.string().trim().max(80).default(''),
+  town: text(80, 'Town'),
+  lat: z.number({ error: 'Latitude must be a number' }).min(-90, 'Latitude must be -90 to 90').max(90, 'Latitude must be -90 to 90'),
+  lng: z.number({ error: 'Longitude must be a number' }).min(-180, 'Longitude must be -180 to 180').max(180, 'Longitude must be -180 to 180'),
+  hours: z.string().trim().max(120).optional(),
+  status: z
+    .enum(
+      ['operational', 'out_of_cash', 'out_of_service', 'maintenance', 'temporarily_unavailable'],
+      { error: 'Unknown status' },
+    )
+    .default('operational'),
+  activeLanes: z
+    .number({ error: 'Lanes must be a whole number' })
+    .int('Lanes must be a whole number')
+    .min(1, 'At least 1 lane')
+    .max(20, 'At most 20 lanes')
+    .default(1),
+});
+
 export async function bankRoutes(app: FastifyInstance) {
   const bankAuth = [requireJwt, requireBankTenant];
 
@@ -47,9 +77,22 @@ export async function bankRoutes(app: FastifyInstance) {
             .regex(/^#[0-9a-f]{6}$/i)
             .nullable()
             .optional(),
+          alerts: z
+            .object({
+              emails: z.array(z.string().trim().email()).max(bankService.MAX_ALERT_EMAILS),
+              afterMinutes: z
+                .number()
+                .int()
+                .refine((value) =>
+                  (bankService.ALERT_AFTER_MINUTES as readonly number[]).includes(value),
+                ),
+            })
+            .optional(),
         })
         .safeParse(req.body);
-      if (!body.success) throw new AppError('validation_error', 'Invalid body');
+      if (!body.success) {
+        throw new AppError('validation_error', 'Invalid body', { issues: body.error.issues });
+      }
       return bankService.patchProfile(
         requireBankId(req.authUser!),
         req.authUser!.id,
@@ -141,6 +184,7 @@ export async function bankRoutes(app: FastifyInstance) {
         req.authUser!.id,
         userId,
         body.data,
+        req.authUser!.sessionId,
       );
     },
   );
@@ -210,6 +254,47 @@ export async function bankRoutes(app: FastifyInstance) {
       );
       reply.code(201);
       return created;
+    },
+  );
+
+  // Many ATMs at once, e.g. from a spreadsheet. All rows are checked before any is added.
+  app.post(
+    '/bank/atms/import',
+    { preHandler: [...bankAuth, requireRoles('bank_admin')] },
+    async (req) => {
+      const shape = z.object({
+        dryRun: z.boolean().default(false),
+        atms: z.array(z.unknown()).min(1).max(atmService.MAX_IMPORT_ROWS),
+      });
+      const body = shape.safeParse(req.body);
+      if (!body.success) {
+        throw new AppError(
+          'validation_error',
+          `Send between 1 and ${atmService.MAX_IMPORT_ROWS} ATMs at a time`,
+        );
+      }
+      const atms: atmService.ImportAtm[] = [];
+      const issues: atmService.ImportIssue[] = [];
+      body.data.atms.forEach((raw, index) => {
+        const row = ImportAtm.safeParse(raw);
+        if (row.success) atms.push(row.data);
+        else {
+          for (const issue of row.error.issues) {
+            issues.push({ index, field: String(issue.path[0] ?? ''), message: issue.message });
+          }
+        }
+      });
+      if (issues.length > 0) {
+        throw new AppError('validation_error', 'Some rows have problems. Nothing was imported.', {
+          issues,
+        });
+      }
+      return atmService.importAtms(
+        requireBankId(req.authUser!),
+        req.authUser!.id,
+        atms,
+        body.data.dryRun,
+      );
     },
   );
 
